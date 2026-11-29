@@ -66,8 +66,13 @@ fn cuda_edition_text() -> String {
     )
 }
 
-fn no_gpu_text() -> &'static str {
-    "No NVIDIA GPU found. Whispry runs on your CPU; nothing to install."
+fn no_gpu_text(reason: &str) -> String {
+    let tip = if reason.contains("reachable") {
+        "\nIn a container, start it with GPU access (NVIDIA Container Toolkit, `--gpus all`)."
+    } else {
+        ""
+    };
+    format!("{reason}{tip}\nWhispry runs on your CPU; nothing to install.")
 }
 
 fn size_text(os: Os) -> String {
@@ -87,7 +92,7 @@ fn current_status() -> (SystemInfo, GpuStatus) {
 pub fn show_status() -> ExitCode {
     let (system, status) = current_status();
     match status {
-        GpuStatus::NoGpu { .. } => println!("{}", no_gpu_text()),
+        GpuStatus::NoGpu { reason } => println!("{}", no_gpu_text(&reason)),
         GpuStatus::NeedsCudaEdition => println!("NVIDIA GPU found.\n{}", cuda_edition_text()),
         GpuStatus::Ready { libraries } => {
             println!("GPU ready.");
@@ -129,7 +134,7 @@ fn confirm(question: &str) -> bool {
 pub fn install(yes: bool) -> ExitCode {
     let (system, status) = current_status();
     match status {
-        GpuStatus::NoGpu { .. } => return refuse(no_gpu_text()),
+        GpuStatus::NoGpu { reason } => return refuse(&no_gpu_text(&reason)),
         GpuStatus::NeedsCudaEdition => {
             return refuse(&format!(
                 "This is the CPU edition of Whispry.\n{}",
@@ -244,14 +249,21 @@ mod tests {
     }
 
     #[test]
+    fn an_unreachable_gpu_suggests_container_access() {
+        let text = no_gpu_text("No NVIDIA GPU reachable (card present, nvidia-smi fails)");
+        assert!(text.contains("--gpus all") && !text.to_lowercase().contains("download"));
+        assert!(!no_gpu_text("No NVIDIA GPU found").contains("--gpus"));
+    }
+
+    #[test]
     fn no_gpu_reason_mentions_no_download() {
         let GpuStatus::NoGpu { reason } = gpu_action(&system(Os::Linux, 0, &[], true), true, None)
         else {
             panic!("expected NoGpu");
         };
         assert_eq!(reason, "No NVIDIA GPU found");
-        assert!(!no_gpu_text().to_lowercase().contains("download"));
-        assert!(!no_gpu_text().contains("CUDA edition"));
+        assert!(!no_gpu_text(&reason).to_lowercase().contains("download"));
+        assert!(!no_gpu_text(&reason).contains("CUDA edition"));
     }
 
     #[test]

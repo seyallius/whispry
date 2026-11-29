@@ -152,13 +152,26 @@ pub fn count_gpus(listing: &str) -> usize {
         .count()
 }
 
+/// Why `nvidia-smi` could not answer. A card the kernel driver lists (Linux)
+/// but `nvidia-smi` cannot reach is a container or driver problem, not "no GPU".
+/// Kept short: it is shown on one line in the TUI.
+fn smi_failure(card_present: bool) -> String {
+    if card_present {
+        "No NVIDIA GPU reachable (card present, nvidia-smi fails)".into()
+    } else {
+        "No NVIDIA GPU found".into()
+    }
+}
+
 fn query_gpu_count() -> Result<usize, String> {
+    let card_present = std::fs::read_dir("/proc/driver/nvidia/gpus")
+        .is_ok_and(|mut cards| cards.next().is_some());
     let output = command("nvidia-smi")
         .arg("-L")
         .output()
-        .map_err(|error| error.to_string())?;
+        .map_err(|_| smi_failure(card_present))?;
     if !output.status.success() {
-        return Err(format!("nvidia-smi exited with {}", output.status));
+        return Err(smi_failure(card_present));
     }
     Ok(count_gpus(&String::from_utf8_lossy(&output.stdout)))
 }
@@ -258,7 +271,10 @@ pub fn cuda_option(
         return unavailable(format!("CUDA is not supported on {}", os.name()), None);
     }
 
-    let count = gpus.unwrap_or(0);
+    let count = match gpus {
+        Ok(count) => count,
+        Err(reason) => return unavailable(reason, None),
+    };
     if count == 0 {
         return unavailable("No NVIDIA GPU found".into(), None);
     }
@@ -397,6 +413,15 @@ mod tests {
             cpu_threads: 4,
             devices: vec![gpu, detect_cpu()],
         }
+    }
+
+    #[test]
+    fn a_failed_nvidia_smi_says_why() {
+        let option = cuda_option(Os::Linux, Err("boom".into()), &[], true);
+        assert_eq!(option.reason.as_deref(), Some("boom"));
+        assert!(!option.available);
+        assert!(smi_failure(true).starts_with("No NVIDIA GPU reachable"));
+        assert_eq!(smi_failure(false), "No NVIDIA GPU found");
     }
 
     #[test]
