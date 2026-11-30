@@ -506,7 +506,7 @@ mod tests {
 
     #[test]
     fn missing_driver_and_zero_gpus_look_the_same_to_the_user() {
-        let failed = cuda_option(Os::Linux, Err("not found".into()), &[], true);
+        let failed = cuda_option(Os::Linux, Err(smi_failure(false)), &[], true);
         assert_eq!(failed.reason, no_gpu().reason);
     }
 
