@@ -238,7 +238,7 @@ fn a_custom_repository_can_be_typed_in() {
     for _ in 0..4 {
         press(&mut app, KeyCode::Right); // medium, large-v3, turbo, custom
     }
-    assert!(screen(&app, 100, 34).contains("Repository"));
+    assert!(screen(&app, 100, 34).contains("Hugging Face repository"));
     ctrl(&mut app, 's');
     assert_eq!(jobs_started(), 0);
     assert!(screen(&app, 100, 34).contains("Enter a Hugging Face repository"));
@@ -1031,6 +1031,7 @@ fn the_theme_chip_opens_a_list_that_previews_and_esc_undoes() {
     press(&mut app, KeyCode::Esc);
     assert_eq!(super::theme::theme_name(), before);
 
+    screen(&app, 100, 34); // redraw, so the click targets are the closed screen's
     click(&mut app, Hit::Theme);
     screen(&app, 100, 34);
     click(&mut app, Hit::Choice(3));
