@@ -238,8 +238,9 @@ Whispry uses the Small model by default. `--model` takes `tiny`, `base`,
 `small`, `medium`, `large-v3` or `large-v3-turbo`, or any CTranslate2
 (faster-whisper) repository as `owner/repo`. The large models are about
 3 GB and need about 5 GB of GPU memory; turbo is faster with similar
-accuracy. The setup screen lists the built-in models only; custom
-repositories are command-line only. Each model is downloaded from
+accuracy. In the setup screen, pick "Custom" to type a repository.
+Anything that is not a CTranslate2 model (for example a plain PyTorch
+Whisper repository) is refused before downloading. Each model is downloaded from
 Hugging Face on first use and cached in:
 
 - Linux: `~/.cache/whispry/models`

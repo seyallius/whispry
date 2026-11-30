@@ -107,7 +107,7 @@ impl App {
         let typing = self.run.is_none()
             && self.picker.is_none()
             && self.ffmpeg_dialog.is_none()
-            && matches!(self.setup.focus, Field::File | Field::Chunk);
+            && matches!(self.setup.focus, Field::File | Field::Chunk | Field::Custom);
         let opens = key.code == KeyCode::F(1) || (key.code == KeyCode::Char('?') && !typing);
         if opens && !control {
             self.help = Some(0);

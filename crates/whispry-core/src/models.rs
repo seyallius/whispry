@@ -86,7 +86,7 @@ pub enum ModelError {
     Network(String),
     #[error("Could not save the model: {0}")]
     Io(#[from] std::io::Error),
-    #[error("The model repository is missing {0}")]
+    #[error("The model repository is missing {0}; Whispry needs a CTranslate2 (faster-whisper) model")]
     Incomplete(String),
     #[error("Download cancelled")]
     Cancelled,
@@ -186,7 +186,12 @@ fn list_files(
     let text = agent
         .get(&url)
         .call()
-        .map_err(network_error)?
+        .map_err(|error| match error {
+            ureq::Error::StatusCode(404) => {
+                ModelError::Network(format!("{repository} was not found on Hugging Face"))
+            }
+            error => network_error(error),
+        })?
         .body_mut()
         .read_to_string()
         .map_err(network_error)?;
@@ -724,6 +729,8 @@ mod tests {
             &CancelToken::new(),
             Some(cache.path()),
         );
+        let message = result.as_ref().unwrap_err().to_string();
+        assert!(message.contains("CTranslate2"), "{message}");
         assert!(matches!(result, Err(ModelError::Incomplete(name)) if name == "model.bin"));
     }
 

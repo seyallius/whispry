@@ -9,7 +9,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 use whispry_core::config::{
-    DEFAULT_CHUNK_MINUTES, DeviceChoice, JobConfig, LANGUAGES, MODEL_REPOSITORIES,
+    DEFAULT_CHUNK_MINUTES, DEFAULT_MODEL, DeviceChoice, JobConfig, LANGUAGES, MODEL_REPOSITORIES,
 };
 
 use super::input::TextInput;
@@ -23,6 +23,8 @@ const TALL: u16 = 28;
 pub enum Field {
     File,
     Model,
+    /// The repository typed in when the model is "Custom".
+    Custom,
     Language,
     Device,
     Advanced,
@@ -52,7 +54,9 @@ struct DeviceRow {
 
 pub struct SetupState {
     pub file: TextInput,
+    /// An index into `MODEL_REPOSITORIES`; one past the end means a custom repository.
     pub model: usize,
+    pub custom: TextInput,
     /// 0 is auto-detect; the rest follow `LANGUAGES`.
     pub language: usize,
     pub device: usize,
@@ -102,7 +106,11 @@ impl SetupState {
             file: TextInput::new(
                 &initial_file.map_or_else(String::new, |p| p.display().to_string()),
             ),
-            model: 0,
+            model: MODEL_REPOSITORIES
+                .iter()
+                .position(|(name, _)| *name == DEFAULT_MODEL)
+                .unwrap_or(0),
+            custom: TextInput::new(""),
             language: 0,
             device: 0,
             compute: 0,
@@ -113,18 +121,20 @@ impl SetupState {
         }
     }
 
+    fn is_custom(&self) -> bool {
+        self.model == MODEL_REPOSITORIES.len()
+    }
+
     pub fn device_choice(&self) -> DeviceChoice {
         DEVICE_CHOICES[self.device]
     }
 
     fn fields(&self) -> Vec<Field> {
-        let mut fields = vec![
-            Field::File,
-            Field::Model,
-            Field::Language,
-            Field::Device,
-            Field::Advanced,
-        ];
+        let mut fields = vec![Field::File, Field::Model];
+        if self.is_custom() {
+            fields.push(Field::Custom);
+        }
+        fields.extend([Field::Language, Field::Device, Field::Advanced]);
         if self.advanced_open {
             fields.extend([Field::Compute, Field::Chunk]);
         }
@@ -194,7 +204,10 @@ impl SetupState {
     pub fn build_config(&self, services: &dyn Services) -> Result<JobConfig, Vec<String>> {
         let mut problems = Vec::new();
         let mut config = JobConfig::new(normalize_path(self.file.text()));
-        config.model = MODEL_REPOSITORIES[self.model].0.to_string();
+        config.model = match MODEL_REPOSITORIES.get(self.model) {
+            Some((name, _)) => name.to_string(),
+            None => self.custom.text().trim().to_string(),
+        };
         config.language = self
             .language
             .checked_sub(1)
@@ -208,6 +221,9 @@ impl SetupState {
         match self.chunk.text().trim().parse::<f64>() {
             Ok(minutes) => config.chunk_minutes = minutes,
             Err(_) => problems.push("Chunk length must be a number of minutes".to_string()),
+        }
+        if self.is_custom() && config.model.is_empty() {
+            problems.push("Enter a Hugging Face repository, like owner/repo".to_string());
         }
         if self.file.text().trim().is_empty() {
             problems.push("Choose a file to transcribe".to_string());
@@ -265,6 +281,7 @@ impl SetupState {
         match self.focus {
             Field::File => self.file.insert(text),
             Field::Chunk => self.chunk.insert(text),
+            Field::Custom => self.custom.insert(text),
             _ => {}
         }
     }
@@ -293,6 +310,13 @@ impl SetupState {
                     self.move_focus(true);
                 } else {
                     self.chunk.handle_key(key);
+                }
+            }
+            Field::Custom => {
+                if key.code == KeyCode::Enter {
+                    self.move_focus(true);
+                } else {
+                    self.custom.handle_key(key);
                 }
             }
             Field::Model | Field::Language | Field::Device | Field::Compute => {
@@ -328,7 +352,7 @@ impl SetupState {
             _ => return,
         };
         match self.focus {
-            Field::Model => self.model = cycle(self.model, MODEL_REPOSITORIES.len(), forward),
+            Field::Model => self.model = cycle(self.model, MODEL_REPOSITORIES.len() + 1, forward),
             Field::Language => self.language = cycle(self.language, LANGUAGES.len() + 1, forward),
             Field::Device => self.change_device(services, forward),
             Field::Compute => {
@@ -435,7 +459,9 @@ impl SetupState {
     }
 
     fn model_text(&self, services: &dyn Services) -> String {
-        let name = MODEL_REPOSITORIES[self.model].0;
+        let Some((name, _)) = MODEL_REPOSITORIES.get(self.model) else {
+            return "Custom (any Hugging Face repository)".to_string();
+        };
         let state = if services.is_model_downloaded(name) {
             "downloaded"
         } else {
@@ -518,10 +544,12 @@ impl SetupState {
         } else {
             self.errors.len() as u16 + 2
         };
+        let custom_height = if self.is_custom() { 3 } else { 0 };
         let [
             header,
             file,
             pickers,
+            custom,
             device,
             advanced,
             start,
@@ -531,6 +559,7 @@ impl SetupState {
             Constraint::Length(if area.height >= TALL { 5 } else { 3 }),
             Constraint::Length(3),
             Constraint::Length(3),
+            Constraint::Length(custom_height),
             Constraint::Length(5),
             Constraint::Length(advanced_height),
             Constraint::Length(3),
@@ -564,6 +593,16 @@ impl SetupState {
             self.render_select(frame, area, field, title, text);
         }
 
+        if self.is_custom() {
+            self.render_text_field(
+                frame,
+                custom,
+                Field::Custom,
+                "Repository (a faster-whisper model on Hugging Face)",
+                &self.custom,
+                "",
+            );
+        }
         self.render_devices(frame, device, services);
         self.render_advanced(frame, advanced, services);
 

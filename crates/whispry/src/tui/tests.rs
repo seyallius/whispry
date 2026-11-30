@@ -232,6 +232,24 @@ fn choices_are_made_with_tab_and_the_arrow_keys() {
 }
 
 #[test]
+fn a_custom_repository_can_be_typed_in() {
+    let (mut app, _dir, _) = app_with_file(FakeServices::new(0));
+    press(&mut app, KeyCode::Tab); // model
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Right); // medium, large-v3, turbo, custom
+    }
+    assert!(screen(&app, 100, 34).contains("Repository"));
+    ctrl(&mut app, 's');
+    assert_eq!(jobs_started(), 0);
+    assert!(screen(&app, 100, 34).contains("Enter a Hugging Face repository"));
+
+    press(&mut app, KeyCode::Tab); // the repository field
+    type_text(&mut app, "me/my-model");
+    ctrl(&mut app, 's');
+    assert_eq!(last_started().model, "me/my-model");
+}
+
+#[test]
 fn the_unavailable_gpu_cannot_be_selected() {
     let (mut app, _dir, _) = app_with_file(FakeServices::new(0));
     for _ in 0..3 {
