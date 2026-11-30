@@ -232,6 +232,24 @@ fn choices_are_made_with_tab_and_the_arrow_keys() {
 }
 
 #[test]
+fn a_custom_repository_can_be_typed_in() {
+    let (mut app, _dir, _) = app_with_file(FakeServices::new(0));
+    press(&mut app, KeyCode::Tab); // model
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Right); // medium, large-v3, turbo, custom
+    }
+    assert!(screen(&app, 100, 34).contains("Hugging Face repository"));
+    ctrl(&mut app, 's');
+    assert_eq!(jobs_started(), 0);
+    assert!(screen(&app, 100, 34).contains("Enter a Hugging Face repository"));
+
+    press(&mut app, KeyCode::Tab); // the repository field
+    type_text(&mut app, "me/my-model");
+    ctrl(&mut app, 's');
+    assert_eq!(last_started().model, "me/my-model");
+}
+
+#[test]
 fn the_unavailable_gpu_cannot_be_selected() {
     let (mut app, _dir, _) = app_with_file(FakeServices::new(0));
     for _ in 0..3 {
@@ -999,12 +1017,59 @@ fn ctrl_t_and_the_theme_chip_change_the_theme() {
     ctrl(&mut app, 't');
     let after = screen(&app, 100, 34);
     assert_ne!(before, after);
+}
+
+#[test]
+fn the_theme_chip_opens_a_list_that_previews_and_esc_undoes() {
+    let mut app = App::new(Box::new(FakeServices::new(0)), None);
+    let before = super::theme::theme_name();
+    screen(&app, 100, 34);
     click(&mut app, Hit::Theme);
-    assert_ne!(after, screen(&app, 100, 34));
-    for _ in 0..4 {
-        click(&mut app, Hit::Theme);
-        screen(&app, 100, 34);
-    }
+    assert!(screen(&app, 100, 34).contains("Solarized"));
+    press(&mut app, KeyCode::Down);
+    assert_ne!(super::theme::theme_name(), before);
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(super::theme::theme_name(), before);
+
+    screen(&app, 100, 34); // redraw, so the click targets are the closed screen's
+    click(&mut app, Hit::Theme);
+    screen(&app, 100, 34);
+    click(&mut app, Hit::Choice(3));
+    assert_eq!(super::theme::theme_name(), "Forest");
+    assert!(!screen(&app, 100, 34).contains("Solarized"));
+}
+
+#[test]
+fn the_quit_chip_quits() {
+    let mut app = App::new(Box::new(FakeServices::new(0)), None);
+    screen(&app, 100, 34);
+    click(&mut app, Hit::Quit);
+    assert!(app.is_done());
+}
+
+#[test]
+fn clicking_a_model_name_opens_the_list_and_a_row_chooses_it() {
+    let (mut app, _dir, _) = app_with_file(FakeServices::new(0));
+    screen(&app, 100, 34);
+    click(&mut app, Hit::Setup(super::setup::Field::Model));
+    assert!(screen(&app, 100, 34).contains("Large-v3-turbo"));
+    click(&mut app, Hit::Choice(4));
+    screen(&app, 100, 34);
+    ctrl(&mut app, 's');
+    assert_eq!(last_started().model, "large-v3");
+}
+
+#[test]
+fn enter_opens_the_language_list_and_the_keys_choose() {
+    let (mut app, _dir, _) = app_with_file(FakeServices::new(0));
+    press(&mut app, KeyCode::Tab); // model
+    press(&mut app, KeyCode::Tab); // language
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down); // Persian
+    press(&mut app, KeyCode::Enter);
+    ctrl(&mut app, 's');
+    assert_eq!(last_started().language.as_deref(), Some("fa"));
 }
 
 #[test]

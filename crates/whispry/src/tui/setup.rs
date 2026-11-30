@@ -9,9 +9,10 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 use whispry_core::config::{
-    DEFAULT_CHUNK_MINUTES, DeviceChoice, JobConfig, LANGUAGES, MODEL_REPOSITORIES,
+    DEFAULT_CHUNK_MINUTES, DEFAULT_MODEL, DeviceChoice, JobConfig, LANGUAGES, MODEL_REPOSITORIES,
 };
 
+use super::choice::Choice;
 use super::input::TextInput;
 use super::services::Services;
 use super::theme::{self, Hit};
@@ -23,6 +24,8 @@ const TALL: u16 = 28;
 pub enum Field {
     File,
     Model,
+    /// The repository typed in when the model is "Custom".
+    Custom,
     Language,
     Device,
     Advanced,
@@ -37,8 +40,12 @@ pub enum SetupAction {
     Quit,
     /// Open the file browser.
     Browse,
+    /// Open the full list for the Model or Language choice.
+    Pick(Choice),
     Start(JobConfig),
 }
+
+const CUSTOM_LABEL: &str = "Custom (Hugging Face repo)";
 
 const DEVICE_CHOICES: [DeviceChoice; 3] =
     [DeviceChoice::Auto, DeviceChoice::Cpu, DeviceChoice::Cuda];
@@ -52,7 +59,9 @@ struct DeviceRow {
 
 pub struct SetupState {
     pub file: TextInput,
+    /// An index into `MODEL_REPOSITORIES`; one past the end means a custom repository.
     pub model: usize,
+    pub custom: TextInput,
     /// 0 is auto-detect; the rest follow `LANGUAGES`.
     pub language: usize,
     pub device: usize,
@@ -102,7 +111,11 @@ impl SetupState {
             file: TextInput::new(
                 &initial_file.map_or_else(String::new, |p| p.display().to_string()),
             ),
-            model: 0,
+            model: MODEL_REPOSITORIES
+                .iter()
+                .position(|(name, _)| *name == DEFAULT_MODEL)
+                .unwrap_or(0),
+            custom: TextInput::new(""),
             language: 0,
             device: 0,
             compute: 0,
@@ -113,18 +126,20 @@ impl SetupState {
         }
     }
 
+    fn is_custom(&self) -> bool {
+        self.model == MODEL_REPOSITORIES.len()
+    }
+
     pub fn device_choice(&self) -> DeviceChoice {
         DEVICE_CHOICES[self.device]
     }
 
     fn fields(&self) -> Vec<Field> {
-        let mut fields = vec![
-            Field::File,
-            Field::Model,
-            Field::Language,
-            Field::Device,
-            Field::Advanced,
-        ];
+        let mut fields = vec![Field::File, Field::Model];
+        if self.is_custom() {
+            fields.push(Field::Custom);
+        }
+        fields.extend([Field::Language, Field::Device, Field::Advanced]);
         if self.advanced_open {
             fields.extend([Field::Compute, Field::Chunk]);
         }
@@ -194,7 +209,10 @@ impl SetupState {
     pub fn build_config(&self, services: &dyn Services) -> Result<JobConfig, Vec<String>> {
         let mut problems = Vec::new();
         let mut config = JobConfig::new(normalize_path(self.file.text()));
-        config.model = MODEL_REPOSITORIES[self.model].0.to_string();
+        config.model = match MODEL_REPOSITORIES.get(self.model) {
+            Some((name, _)) => name.to_string(),
+            None => self.custom.text().trim().to_string(),
+        };
         config.language = self
             .language
             .checked_sub(1)
@@ -208,6 +226,9 @@ impl SetupState {
         match self.chunk.text().trim().parse::<f64>() {
             Ok(minutes) => config.chunk_minutes = minutes,
             Err(_) => problems.push("Chunk length must be a number of minutes".to_string()),
+        }
+        if self.is_custom() && config.model.is_empty() {
+            problems.push("Enter a Hugging Face repository, like owner/repo".to_string());
         }
         if self.file.text().trim().is_empty() {
             problems.push("Choose a file to transcribe".to_string());
@@ -265,6 +286,7 @@ impl SetupState {
         match self.focus {
             Field::File => self.file.insert(text),
             Field::Chunk => self.chunk.insert(text),
+            Field::Custom => self.custom.insert(text),
             _ => {}
         }
     }
@@ -294,6 +316,17 @@ impl SetupState {
                 } else {
                     self.chunk.handle_key(key);
                 }
+            }
+            Field::Custom => {
+                if key.code == KeyCode::Enter {
+                    self.move_focus(true);
+                } else {
+                    self.custom.handle_key(key);
+                }
+            }
+            Field::Model if key.code == KeyCode::Enter => return SetupAction::Pick(Choice::Model),
+            Field::Language if key.code == KeyCode::Enter => {
+                return SetupAction::Pick(Choice::Language);
             }
             Field::Model | Field::Language | Field::Device | Field::Compute => {
                 self.change_value(key.code, services)
@@ -328,7 +361,7 @@ impl SetupState {
             _ => return,
         };
         match self.focus {
-            Field::Model => self.model = cycle(self.model, MODEL_REPOSITORIES.len(), forward),
+            Field::Model => self.model = cycle(self.model, MODEL_REPOSITORIES.len() + 1, forward),
             Field::Language => self.language = cycle(self.language, LANGUAGES.len() + 1, forward),
             Field::Device => self.change_device(services, forward),
             Field::Compute => {
@@ -434,14 +467,62 @@ impl SetupState {
         frame.render_widget(Paragraph::new(Span::styled(text, style)), mid);
     }
 
-    fn model_text(&self, services: &dyn Services) -> String {
-        let name = MODEL_REPOSITORIES[self.model].0;
+    fn model_label(name: &str, services: &dyn Services) -> String {
         let state = if services.is_model_downloaded(name) {
             "downloaded"
         } else {
             "downloads on first use"
         };
         format!("{} ({state})", capitalize(name))
+    }
+
+    fn model_text(&self, services: &dyn Services) -> String {
+        match MODEL_REPOSITORIES.get(self.model) {
+            Some((name, _)) => Self::model_label(name, services),
+            None => CUSTOM_LABEL.to_string(),
+        }
+    }
+
+    /// The title, rows and current row of the full list for a choice.
+    pub fn choices(
+        &self,
+        kind: Choice,
+        services: &dyn Services,
+    ) -> Option<(&'static str, Vec<String>, usize)> {
+        match kind {
+            Choice::Model => {
+                let mut rows: Vec<String> = MODEL_REPOSITORIES
+                    .iter()
+                    .map(|(name, _)| Self::model_label(name, services))
+                    .collect();
+                rows.push(CUSTOM_LABEL.to_string());
+                Some(("Model", rows, self.model))
+            }
+            Choice::Language => {
+                let mut rows = vec!["Auto-detect".to_string()];
+                rows.extend(
+                    LANGUAGES
+                        .iter()
+                        .map(|(code, name)| format!("{name} ({code})")),
+                );
+                Some(("Language", rows, self.language))
+            }
+            Choice::Theme => None,
+        }
+    }
+
+    /// Apply a row picked from the full list.
+    pub fn set_choice(&mut self, kind: Choice, index: usize) {
+        match kind {
+            Choice::Model => {
+                self.model = index;
+                if self.is_custom() {
+                    self.focus = Field::Custom;
+                }
+            }
+            Choice::Language => self.language = index,
+            Choice::Theme => {}
+        }
     }
 
     fn language_text(&self) -> String {
@@ -470,6 +551,7 @@ impl SetupState {
         title: &str,
         input: &TextInput,
         hint: &str,
+        placeholder: &str,
     ) {
         let block = self.field_block(field, title);
         let inner = block.inner(area);
@@ -480,7 +562,7 @@ impl SetupState {
         let (shown, cursor) = input.window(room);
         let mut spans = vec![Span::raw(shown)];
         if input.text().is_empty() && self.focus != field {
-            spans = vec![Span::styled("(none)", theme::dim_style())];
+            spans = vec![Span::styled(placeholder.to_string(), theme::dim_style())];
         }
         frame.render_widget(Paragraph::new(Line::from(spans)), inner);
         if !hint.is_empty() {
@@ -518,10 +600,12 @@ impl SetupState {
         } else {
             self.errors.len() as u16 + 2
         };
+        let custom_height = if self.is_custom() { 3 } else { 0 };
         let [
             header,
             file,
             pickers,
+            custom,
             device,
             advanced,
             start,
@@ -531,6 +615,7 @@ impl SetupState {
             Constraint::Length(if area.height >= TALL { 5 } else { 3 }),
             Constraint::Length(3),
             Constraint::Length(3),
+            Constraint::Length(custom_height),
             Constraint::Length(5),
             Constraint::Length(advanced_height),
             Constraint::Length(3),
@@ -547,6 +632,7 @@ impl SetupState {
             "File",
             &self.file,
             "Ctrl+O browse",
+            "(none)",
         );
 
         let [model_area, language_area] =
@@ -564,6 +650,17 @@ impl SetupState {
             self.render_select(frame, area, field, title, text);
         }
 
+        if self.is_custom() {
+            self.render_text_field(
+                frame,
+                custom,
+                Field::Custom,
+                "Hugging Face repository (faster-whisper model)",
+                &self.custom,
+                "",
+                "owner/name, e.g. Systran/faster-whisper-small",
+            );
+        }
         self.render_devices(frame, device, services);
         self.render_advanced(frame, advanced, services);
 
@@ -724,6 +821,7 @@ impl SetupState {
             "Minutes per chunk",
             &self.chunk,
             "",
+            "(none)",
         );
     }
 }

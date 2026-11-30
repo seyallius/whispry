@@ -303,8 +303,16 @@ pub fn next_theme() {
     save_theme();
 }
 
-fn set_theme(index: usize) {
+pub fn set_theme(index: usize) {
     CURRENT.set(index % THEMES.len());
+}
+
+pub fn current_theme() -> usize {
+    CURRENT.get()
+}
+
+pub fn theme_names() -> Vec<String> {
+    THEMES.iter().map(|t| t.name.to_string()).collect()
 }
 
 fn theme_file() -> Option<std::path::PathBuf> {
@@ -315,7 +323,7 @@ fn theme_file() -> Option<std::path::PathBuf> {
     Some(base.join("whispry").join("theme"))
 }
 
-fn save_theme() {
+pub fn save_theme() {
     if cfg!(test) {
         return; // tests must not touch the real config
     }
@@ -562,6 +570,10 @@ pub enum Hit {
     Help,
     HelpClose,
     Theme,
+    Quit,
+    /// A row of the open choice list, or the space around it.
+    Choice(usize),
+    ChoiceOutside,
     Dialog(usize),
     /// Part of a popup that does nothing but keep clicks from passing through.
     Nothing,
@@ -643,24 +655,25 @@ pub fn buttons(frame: &mut Frame, x: u16, y: u16, items: &[(&str, Hit, bool)]) -
     at_x.saturating_sub(x + 2)
 }
 
-/// "? Help · ◐ Aurora", clickable, right-aligned on the row `area`.
+/// "? Help · ◐ Aurora · ✕ Quit", clickable, right-aligned on the row `area`.
 pub fn chips(frame: &mut Frame, area: Rect) {
-    let help = " ? Help ";
-    let theme = format!(" ◐ {} ", theme_name());
-    let width = (help.chars().count() + theme.chars().count() + 1) as u16;
+    let chips = [
+        (" ? Help ".to_string(), Hit::Help),
+        (format!(" ◐ {} ", theme_name()), Hit::Theme),
+        (" ✕ Quit ".to_string(), Hit::Quit),
+    ];
+    let width = chips
+        .iter()
+        .map(|(text, _)| text.chars().count() as u16 + 1)
+        .sum::<u16>()
+        - 1;
     if area.width < width + 20 {
         return;
     }
-    let x = area.right() - width;
-    for (text, hit, at_x) in [
-        (help.to_string(), Hit::Help, x),
-        (
-            theme.clone(),
-            Hit::Theme,
-            x + help.chars().count() as u16 + 1,
-        ),
-    ] {
-        let rect = Rect::new(at_x, area.y, text.chars().count() as u16, 1);
+    let mut x = area.right() - width;
+    for (text, hit) in chips {
+        let rect = Rect::new(x, area.y, text.chars().count() as u16, 1);
+        x += rect.width + 1;
         let style = if hovered(rect) {
             Style::new()
                 .fg(ink())

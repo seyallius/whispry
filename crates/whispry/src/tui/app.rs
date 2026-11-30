@@ -11,6 +11,7 @@ use ratatui::crossterm::event::{
 use whispry_core::cancel::CancelToken;
 use whispry_core::config::JobConfig;
 
+use super::choice::{Choice, ChoiceAction, ChoiceList};
 use super::ffmpeg_dialog::{DialogAction, FFmpegDialog};
 use super::file_picker::{PickerAction, PickerState};
 use super::help;
@@ -27,6 +28,8 @@ pub struct App {
     setup: SetupState,
     picker: Option<PickerState>,
     ffmpeg_dialog: Option<FFmpegDialog>,
+    /// The open pop-up list of options, if any.
+    choice: Option<ChoiceList>,
     /// The run screen, once a job has been started.
     run: Option<RunState>,
     quit: bool,
@@ -44,6 +47,7 @@ impl App {
             setup: SetupState::new(initial_file.as_deref()),
             picker: None,
             ffmpeg_dialog: None,
+            choice: None,
             run: None,
             quit: false,
             help: None,
@@ -86,6 +90,16 @@ impl App {
     /// Keys that work on every screen. True if the key was used.
     fn global_key(&mut self, key: &KeyEvent) -> bool {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        // An open list takes every key, except the ones that quit.
+        if let Some(list) = &mut self.choice
+            && !(control && matches!(key.code, KeyCode::Char('q' | 'c')))
+        {
+            if !control {
+                let action = list.handle_key(&key);
+                self.apply_choice(action);
+            }
+            return true;
+        }
         if control && key.code == KeyCode::Char('t') {
             theme::next_theme();
             return true;
@@ -107,7 +121,7 @@ impl App {
         let typing = self.run.is_none()
             && self.picker.is_none()
             && self.ffmpeg_dialog.is_none()
-            && matches!(self.setup.focus, Field::File | Field::Chunk);
+            && matches!(self.setup.focus, Field::File | Field::Chunk | Field::Custom);
         let opens = key.code == KeyCode::F(1) || (key.code == KeyCode::Char('?') && !typing);
         if opens && !control {
             self.help = Some(0);
@@ -148,6 +162,7 @@ impl App {
         match self.setup.handle_key(&key, self.services.as_ref()) {
             SetupAction::None => {}
             SetupAction::Quit => self.quit = true,
+            SetupAction::Pick(kind) => self.open_choice(kind),
             SetupAction::Browse => {
                 self.picker = Some(PickerState::open(&self.setup.browse_start()));
             }
@@ -161,6 +176,50 @@ impl App {
             RunAction::New => self.run = None,
             RunAction::Quit => self.quit = true,
             RunAction::Retry(config) => self.start_or_ask_for_ffmpeg(config),
+        }
+    }
+
+    fn open_choice(&mut self, kind: Choice) {
+        self.choice = match kind {
+            Choice::Theme => Some(ChoiceList::new(
+                kind,
+                "Theme",
+                theme::theme_names(),
+                theme::current_theme(),
+            )),
+            _ => self
+                .setup
+                .choices(kind, self.services.as_ref())
+                .map(|(title, rows, at)| ChoiceList::new(kind, title, rows, at)),
+        };
+    }
+
+    fn apply_choice(&mut self, action: ChoiceAction) {
+        let Some(list) = &self.choice else { return };
+        let (kind, selected, original) = (list.kind, list.selected, list.original);
+        match action {
+            ChoiceAction::None => {}
+            // Themes are tried on as the highlight moves.
+            ChoiceAction::Moved => {
+                if kind == Choice::Theme {
+                    theme::set_theme(selected);
+                }
+            }
+            ChoiceAction::Cancel => {
+                if kind == Choice::Theme {
+                    theme::set_theme(original);
+                }
+                self.choice = None;
+            }
+            ChoiceAction::Choose(index) => {
+                if kind == Choice::Theme {
+                    theme::set_theme(index);
+                    theme::save_theme();
+                } else {
+                    self.setup.set_choice(kind, index);
+                }
+                self.choice = None;
+            }
         }
     }
 
@@ -191,6 +250,9 @@ impl App {
         if wheel != 0 {
             if let Some(scroll) = &mut self.help {
                 *scroll = scroll.saturating_add_signed(wheel as i16);
+            } else if let Some(list) = &mut self.choice {
+                let action = list.step(wheel.signum());
+                self.apply_choice(action);
             } else if let Some(picker) = &mut self.picker {
                 picker.scroll(wheel);
             }
@@ -212,8 +274,14 @@ impl App {
             | Hit::PickerOutside
             | Hit::Help
             | Hit::HelpClose
-            | Hit::Theme => true,
-            Hit::Setup(field) => matches!(field, Field::Start | Field::Advanced),
+            | Hit::Theme
+            | Hit::Quit
+            | Hit::Choice(_)
+            | Hit::ChoiceOutside => true,
+            Hit::Setup(field) => matches!(
+                field,
+                Field::Start | Field::Advanced | Field::Model | Field::Language
+            ),
             Hit::PickerRow(index) => self.picker.as_ref().is_some_and(|p| p.is_selected(index)),
             _ => false,
         };
@@ -225,7 +293,25 @@ impl App {
             Hit::Nothing => {}
             Hit::HelpClose => self.help = None,
             Hit::Help => self.help = Some(0),
-            Hit::Theme => theme::next_theme(),
+            Hit::Theme => self.open_choice(Choice::Theme),
+            Hit::Quit => {
+                let ctrl_q = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
+                match &mut self.run {
+                    // A running job is stopped first, as with Ctrl+Q.
+                    Some(run) => {
+                        let action = run.handle_key(&ctrl_q);
+                        self.apply_run(action);
+                    }
+                    None => self.quit = true,
+                }
+            }
+            Hit::Choice(index) => {
+                if let Some(list) = &mut self.choice {
+                    let action = list.click(index);
+                    self.apply_choice(action);
+                }
+            }
+            Hit::ChoiceOutside => self.apply_choice(ChoiceAction::Cancel),
             Hit::PickerCrumb(index) => {
                 if let Some(picker) = &mut self.picker {
                     picker.go_to_ancestor(index);
@@ -264,15 +350,22 @@ impl App {
             }
             Hit::Setup(field) => {
                 self.setup.focus_on(field);
-                if matches!(field, Field::Start | Field::Advanced) {
-                    self.on_key(enter);
+                match field {
+                    Field::Model => self.open_choice(Choice::Model),
+                    Field::Language => self.open_choice(Choice::Language),
+                    Field::Start | Field::Advanced => self.on_key(enter),
+                    _ => {}
                 }
             }
         }
     }
 
     pub fn on_paste(&mut self, text: &str) {
-        if self.run.is_none() && self.picker.is_none() && self.ffmpeg_dialog.is_none() {
+        if self.run.is_none()
+            && self.picker.is_none()
+            && self.ffmpeg_dialog.is_none()
+            && self.choice.is_none()
+        {
             self.setup.handle_paste(text);
         }
     }
@@ -291,6 +384,9 @@ impl App {
         }
         if let Some(dialog) = &self.ffmpeg_dialog {
             dialog.render(frame, area);
+        }
+        if let Some(list) = &self.choice {
+            list.render(frame, area);
         }
         if let Some(scroll) = self.help {
             help::render(frame, area, scroll);

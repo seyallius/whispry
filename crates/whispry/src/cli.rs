@@ -9,7 +9,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use whispry_core::cancel::CancelToken;
 use whispry_core::config::{
     DEFAULT_CHUNK_MINUTES, DEFAULT_MODEL, DeviceChoice, JobConfig, LANGUAGES, MODEL_REPOSITORIES,
-    validate_config,
+    model_repository, validate_config,
 };
 use whispry_core::ffmpeg::{find_ffmpeg, install_instructions};
 use whispry_core::models::ensure_model;
@@ -49,7 +49,7 @@ pub enum Command {
     Ffmpeg,
     /// Download a model for offline use
     Download {
-        #[arg(value_parser = model_names())]
+        #[arg(value_parser = parse_model)]
         model: String,
     },
 }
@@ -61,8 +61,9 @@ pub struct TranscribeArgs {
     /// Language code; omit to auto-detect
     #[arg(long, value_parser = language_codes())]
     pub language: Option<String>,
-    /// Whisper model size
-    #[arg(long, default_value = DEFAULT_MODEL, value_parser = model_names())]
+    /// Model name (tiny, base, small, medium, large-v3, large-v3-turbo) or a
+    /// Hugging Face faster-whisper repository (owner/repo)
+    #[arg(long, default_value = DEFAULT_MODEL, value_parser = parse_model)]
     pub model: String,
     /// Compute device; auto uses the GPU when available
     #[arg(long, default_value = "auto", value_parser = ["auto", "cpu", "cuda"])]
@@ -78,8 +79,15 @@ pub struct TranscribeArgs {
     pub output: Option<PathBuf>,
 }
 
-fn model_names() -> PossibleValuesParser {
-    PossibleValuesParser::new(MODEL_REPOSITORIES.iter().map(|(name, _)| *name))
+fn parse_model(model: &str) -> Result<String, String> {
+    if model_repository(model).is_some() {
+        return Ok(model.to_string());
+    }
+    let names: Vec<_> = MODEL_REPOSITORIES.iter().map(|(name, _)| *name).collect();
+    Err(format!(
+        "unknown model; use {} or a Hugging Face repository (owner/repo)",
+        names.join(", ")
+    ))
 }
 
 fn language_codes() -> PossibleValuesParser {
