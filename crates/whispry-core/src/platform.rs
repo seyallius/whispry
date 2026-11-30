@@ -164,8 +164,8 @@ fn smi_failure(card_present: bool) -> String {
 }
 
 fn query_gpu_count() -> Result<usize, String> {
-    let card_present = std::fs::read_dir("/proc/driver/nvidia/gpus")
-        .is_ok_and(|mut cards| cards.next().is_some());
+    let card_present =
+        std::fs::read_dir("/proc/driver/nvidia/gpus").is_ok_and(|mut cards| cards.next().is_some());
     let output = command("nvidia-smi")
         .arg("-L")
         .output()
