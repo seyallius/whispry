@@ -500,7 +500,11 @@ impl SetupState {
             }
             Choice::Language => {
                 let mut rows = vec!["Auto-detect".to_string()];
-                rows.extend(LANGUAGES.iter().map(|(code, name)| format!("{name} ({code})")));
+                rows.extend(
+                    LANGUAGES
+                        .iter()
+                        .map(|(code, name)| format!("{name} ({code})")),
+                );
                 Some(("Language", rows, self.language))
             }
             Choice::Theme => None,

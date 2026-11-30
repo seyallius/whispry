@@ -86,7 +86,9 @@ pub enum ModelError {
     Network(String),
     #[error("Could not save the model: {0}")]
     Io(#[from] std::io::Error),
-    #[error("The model repository is missing {0}; Whispry needs a CTranslate2 (faster-whisper) model")]
+    #[error(
+        "The model repository is missing {0}; Whispry needs a CTranslate2 (faster-whisper) model"
+    )]
     Incomplete(String),
     #[error("Download cancelled")]
     Cancelled,

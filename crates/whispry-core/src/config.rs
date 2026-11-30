@@ -11,7 +11,10 @@ pub const MODEL_REPOSITORIES: &[(&str, &str)] = &[
     ("small", "Systran/faster-whisper-small"),
     ("medium", "Systran/faster-whisper-medium"),
     ("large-v3", "Systran/faster-whisper-large-v3"),
-    ("large-v3-turbo", "mobiuslabsgmbh/faster-whisper-large-v3-turbo"),
+    (
+        "large-v3-turbo",
+        "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    ),
 ];
 
 /// Language code and display name, in display order.
@@ -33,7 +36,9 @@ pub fn model_repository(model: &str) -> Option<&str> {
     let valid = |part: &str| {
         !part.is_empty()
             && !part.starts_with('.')
-            && part.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
     };
     (valid(owner) && valid(repo)).then_some(model)
 }
@@ -164,8 +169,14 @@ mod tests {
 
     #[test]
     fn models_are_table_names_or_repositories() {
-        assert_eq!(model_repository("small"), Some("Systran/faster-whisper-small"));
-        assert_eq!(model_repository("me/my-model_v2.1"), Some("me/my-model_v2.1"));
+        assert_eq!(
+            model_repository("small"),
+            Some("Systran/faster-whisper-small")
+        );
+        assert_eq!(
+            model_repository("me/my-model_v2.1"),
+            Some("me/my-model_v2.1")
+        );
         for bad in ["huge", "a/b/c", "/b", "a/", "../x", "a/..", "a b/c"] {
             assert_eq!(model_repository(bad), None, "{bad}");
         }

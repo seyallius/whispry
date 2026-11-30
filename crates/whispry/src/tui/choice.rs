@@ -85,7 +85,12 @@ impl ChoiceList {
 
     pub fn render(&self, frame: &mut Frame, area: Rect) {
         theme::add(area, Hit::ChoiceOutside);
-        let widest = self.items.iter().map(|i| i.chars().count()).max().unwrap_or(0);
+        let widest = self
+            .items
+            .iter()
+            .map(|i| i.chars().count())
+            .max()
+            .unwrap_or(0);
         let width = (widest as u16 + 6)
             .max(self.title.len() as u16 + 4)
             .max(36)
