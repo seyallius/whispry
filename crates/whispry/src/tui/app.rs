@@ -95,7 +95,7 @@ impl App {
             && !(control && matches!(key.code, KeyCode::Char('q' | 'c')))
         {
             if !control {
-                let action = list.handle_key(&key);
+                let action = list.handle_key(key);
                 self.apply_choice(action);
             }
             return true;

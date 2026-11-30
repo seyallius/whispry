@@ -543,6 +543,8 @@ impl SetupState {
         }
     }
 
+    // The arguments are all distinct, per-field display details.
+    #[allow(clippy::too_many_arguments)]
     fn render_text_field(
         &self,
         frame: &mut Frame,
