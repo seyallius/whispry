@@ -13,7 +13,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Anywhere",
         &[
             ("? or F1", "This help (type ? in a text field? use F1)"),
-            ("Ctrl+T", "Next theme (or click the theme name)"),
+            ("Ctrl+T", "Next theme (click the theme name for the full list)"),
             ("Ctrl+Q", "Quit (stops a running job first)"),
         ],
     ),
@@ -22,6 +22,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Tab / Shift+Tab, ↑ ↓", "Move between fields"),
             ("← →, Space", "Change a choice"),
+            ("Enter on Model / Language", "Open the full list"),
             ("Ctrl+O", "Browse for a file"),
             ("Ctrl+S, Enter on Start", "Start transcribing"),
         ],
@@ -47,6 +48,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Mouse",
         &[
             ("Click", "Any button, field, arrow or folder"),
+            ("Click a choice's name", "Open its full list (Model, Language, Theme)"),
             ("Wheel", "Scroll the file list"),
             ("Shift+drag", "Select text (Option+drag in iTerm2)"),
         ],

@@ -1017,12 +1017,58 @@ fn ctrl_t_and_the_theme_chip_change_the_theme() {
     ctrl(&mut app, 't');
     let after = screen(&app, 100, 34);
     assert_ne!(before, after);
+}
+
+#[test]
+fn the_theme_chip_opens_a_list_that_previews_and_esc_undoes() {
+    let mut app = App::new(Box::new(FakeServices::new(0)), None);
+    let before = super::theme::theme_name();
+    screen(&app, 100, 34);
     click(&mut app, Hit::Theme);
-    assert_ne!(after, screen(&app, 100, 34));
-    for _ in 0..4 {
-        click(&mut app, Hit::Theme);
-        screen(&app, 100, 34);
-    }
+    assert!(screen(&app, 100, 34).contains("Solarized"));
+    press(&mut app, KeyCode::Down);
+    assert_ne!(super::theme::theme_name(), before);
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(super::theme::theme_name(), before);
+
+    click(&mut app, Hit::Theme);
+    screen(&app, 100, 34);
+    click(&mut app, Hit::Choice(3));
+    assert_eq!(super::theme::theme_name(), "Forest");
+    assert!(!screen(&app, 100, 34).contains("Solarized"));
+}
+
+#[test]
+fn the_quit_chip_quits() {
+    let mut app = App::new(Box::new(FakeServices::new(0)), None);
+    screen(&app, 100, 34);
+    click(&mut app, Hit::Quit);
+    assert!(app.is_done());
+}
+
+#[test]
+fn clicking_a_model_name_opens_the_list_and_a_row_chooses_it() {
+    let (mut app, _dir, _) = app_with_file(FakeServices::new(0));
+    screen(&app, 100, 34);
+    click(&mut app, Hit::Setup(super::setup::Field::Model));
+    assert!(screen(&app, 100, 34).contains("Large-v3-turbo"));
+    click(&mut app, Hit::Choice(4));
+    screen(&app, 100, 34);
+    ctrl(&mut app, 's');
+    assert_eq!(last_started().model, "large-v3");
+}
+
+#[test]
+fn enter_opens_the_language_list_and_the_keys_choose() {
+    let (mut app, _dir, _) = app_with_file(FakeServices::new(0));
+    press(&mut app, KeyCode::Tab); // model
+    press(&mut app, KeyCode::Tab); // language
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down); // Persian
+    press(&mut app, KeyCode::Enter);
+    ctrl(&mut app, 's');
+    assert_eq!(last_started().language.as_deref(), Some("fa"));
 }
 
 #[test]

@@ -12,6 +12,7 @@ use whispry_core::config::{
     DEFAULT_CHUNK_MINUTES, DEFAULT_MODEL, DeviceChoice, JobConfig, LANGUAGES, MODEL_REPOSITORIES,
 };
 
+use super::choice::Choice;
 use super::input::TextInput;
 use super::services::Services;
 use super::theme::{self, Hit};
@@ -39,8 +40,12 @@ pub enum SetupAction {
     Quit,
     /// Open the file browser.
     Browse,
+    /// Open the full list for the Model or Language choice.
+    Pick(Choice),
     Start(JobConfig),
 }
+
+const CUSTOM_LABEL: &str = "Custom (Hugging Face repo)";
 
 const DEVICE_CHOICES: [DeviceChoice; 3] =
     [DeviceChoice::Auto, DeviceChoice::Cpu, DeviceChoice::Cuda];
@@ -319,6 +324,10 @@ impl SetupState {
                     self.custom.handle_key(key);
                 }
             }
+            Field::Model if key.code == KeyCode::Enter => return SetupAction::Pick(Choice::Model),
+            Field::Language if key.code == KeyCode::Enter => {
+                return SetupAction::Pick(Choice::Language);
+            }
             Field::Model | Field::Language | Field::Device | Field::Compute => {
                 self.change_value(key.code, services)
             }
@@ -458,16 +467,58 @@ impl SetupState {
         frame.render_widget(Paragraph::new(Span::styled(text, style)), mid);
     }
 
-    fn model_text(&self, services: &dyn Services) -> String {
-        let Some((name, _)) = MODEL_REPOSITORIES.get(self.model) else {
-            return "Custom (Hugging Face repo)".to_string();
-        };
+    fn model_label(name: &str, services: &dyn Services) -> String {
         let state = if services.is_model_downloaded(name) {
             "downloaded"
         } else {
             "downloads on first use"
         };
         format!("{} ({state})", capitalize(name))
+    }
+
+    fn model_text(&self, services: &dyn Services) -> String {
+        match MODEL_REPOSITORIES.get(self.model) {
+            Some((name, _)) => Self::model_label(name, services),
+            None => CUSTOM_LABEL.to_string(),
+        }
+    }
+
+    /// The title, rows and current row of the full list for a choice.
+    pub fn choices(
+        &self,
+        kind: Choice,
+        services: &dyn Services,
+    ) -> Option<(&'static str, Vec<String>, usize)> {
+        match kind {
+            Choice::Model => {
+                let mut rows: Vec<String> = MODEL_REPOSITORIES
+                    .iter()
+                    .map(|(name, _)| Self::model_label(name, services))
+                    .collect();
+                rows.push(CUSTOM_LABEL.to_string());
+                Some(("Model", rows, self.model))
+            }
+            Choice::Language => {
+                let mut rows = vec!["Auto-detect".to_string()];
+                rows.extend(LANGUAGES.iter().map(|(code, name)| format!("{name} ({code})")));
+                Some(("Language", rows, self.language))
+            }
+            Choice::Theme => None,
+        }
+    }
+
+    /// Apply a row picked from the full list.
+    pub fn set_choice(&mut self, kind: Choice, index: usize) {
+        match kind {
+            Choice::Model => {
+                self.model = index;
+                if self.is_custom() {
+                    self.focus = Field::Custom;
+                }
+            }
+            Choice::Language => self.language = index,
+            Choice::Theme => {}
+        }
     }
 
     fn language_text(&self) -> String {
