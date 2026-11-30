@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::cancel::CancelToken;
-use crate::config::model_repository;
+use crate::config::{model_folder, model_repository};
 use crate::events::{Event, EventSink, Stage};
 use crate::platform::Os;
 
@@ -32,13 +32,13 @@ pub const REQUIRED_FILES: &[&str] = &["config.json", "model.bin", "tokenizer.jso
 
 const PREPROCESSOR_CONFIG: &str = "preprocessor_config.json";
 
-/// The audio settings every Whisper model of the sizes Whispry offers
-/// (small and medium) shares: 16 kHz audio in 30 second windows and 80 mel
-/// bands. The engine computes the mel filters itself.
+/// The audio settings Whisper models share: 16 kHz audio in 30 second windows.
+/// Only the mel band count differs (see [`mel_bins`]). The engine computes the
+/// mel filters itself.
 const DEFAULT_PREPROCESSOR_CONFIG: &str = r#"{
   "chunk_length": 30,
   "feature_extractor_type": "WhisperFeatureExtractor",
-  "feature_size": 80,
+  "feature_size": __MELS__,
   "hop_length": 160,
   "n_fft": 400,
   "n_samples": 480000,
@@ -51,14 +51,26 @@ const DEFAULT_PREPROCESSOR_CONFIG: &str = r#"{
 }
 "#;
 
+/// Mel bands: large-v3 and its derivatives (turbo, distil) use 128, the rest 80.
+fn mel_bins(model: &str) -> u32 {
+    if model.contains("large-v3") || model.contains("turbo") {
+        128
+    } else {
+        80
+    }
+}
+
 /// Make sure the model folder has the audio settings file the engine reads,
 /// writing the standard Whisper settings when the download did not include it.
-pub fn ensure_preprocessor_config(model_dir: &Path) -> std::io::Result<()> {
+pub fn ensure_preprocessor_config(model_dir: &Path, model: &str) -> std::io::Result<()> {
     let path = model_dir.join(PREPROCESSOR_CONFIG);
     if path.is_file() {
         return Ok(());
     }
-    std::fs::write(path, DEFAULT_PREPROCESSOR_CONFIG)
+    std::fs::write(
+        path,
+        DEFAULT_PREPROCESSOR_CONFIG.replace("__MELS__", &mel_bins(model).to_string()),
+    )
 }
 
 const DEFAULT_ENDPOINT: &str = "https://huggingface.co";
@@ -119,7 +131,7 @@ fn bundled_model_directory() -> Option<PathBuf> {
 }
 
 pub fn is_model_cached(model: &str, directory: &Path) -> bool {
-    let destination = directory.join(model);
+    let destination = directory.join(model_folder(model));
     REQUIRED_FILES
         .iter()
         .all(|name| destination.join(name).is_file())
@@ -317,13 +329,13 @@ fn ensure_model_from(
             "Using cached model: {}",
             cached.display()
         )));
-        ensure_preprocessor_config(&cached)?;
+        ensure_preprocessor_config(&cached, model)?;
         return Ok(cached);
     }
 
     let destination = directory
         .map_or_else(default_model_directory, Path::to_path_buf)
-        .join(model);
+        .join(model_folder(model));
     on_event(Event::Log(format!(
         "Downloading model {model} to {}",
         destination.display()
@@ -336,7 +348,7 @@ fn ensure_model_from(
         on_event,
         cancel,
     )?;
-    ensure_preprocessor_config(&destination)?;
+    ensure_preprocessor_config(&destination, model)?;
     Ok(destination)
 }
 
@@ -358,9 +370,20 @@ mod tests {
     }
 
     #[test]
+    fn large_v3_models_get_128_mel_bands() {
+        for model in ["large-v3", "large-v3-turbo", "me/distil-large-v3"] {
+            let dir = tempfile::tempdir().unwrap();
+            ensure_preprocessor_config(dir.path(), model).unwrap();
+            let written = std::fs::read_to_string(dir.path().join(PREPROCESSOR_CONFIG)).unwrap();
+            let settings: serde_json::Value = serde_json::from_str(&written).unwrap();
+            assert_eq!(settings["feature_size"], 128, "{model}");
+        }
+    }
+
+    #[test]
     fn missing_audio_settings_are_written_and_existing_ones_kept() {
         let dir = tempfile::tempdir().unwrap();
-        ensure_preprocessor_config(dir.path()).unwrap();
+        ensure_preprocessor_config(dir.path(), "small").unwrap();
         let written = std::fs::read_to_string(dir.path().join(PREPROCESSOR_CONFIG)).unwrap();
         let settings: serde_json::Value = serde_json::from_str(&written).unwrap();
         assert_eq!(settings["sampling_rate"], 16000);
@@ -368,7 +391,7 @@ mod tests {
         assert_eq!(settings["n_samples"], 480_000);
 
         std::fs::write(dir.path().join(PREPROCESSOR_CONFIG), "{}").unwrap();
-        ensure_preprocessor_config(dir.path()).unwrap();
+        ensure_preprocessor_config(dir.path(), "small").unwrap();
         assert_eq!(
             std::fs::read_to_string(dir.path().join(PREPROCESSOR_CONFIG)).unwrap(),
             "{}"

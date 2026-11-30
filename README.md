@@ -107,7 +107,7 @@ recording. Regenerate them with `scripts/screenshots.py`._
   three-minute one
 - **Cuts at pauses, not mid-word:** each chunk ends in a quiet moment
 - **Persian and English**, or let Whispry detect the language
-- **Small and Medium models**, downloaded once and then used offline
+- **Six built-in models** (tiny to large-v3-turbo) or any faster-whisper Hugging Face repository, downloaded once and then used offline
 - **Terminal UI for people, command line for scripts**, both powered by the
   same engine
 - **Timestamped UTF-8 text** you can search, edit, or share
@@ -220,6 +220,8 @@ whispry gpu              # NVIDIA GPU status (CUDA edition)
 whispry gpu --install    # download the cuBLAS library (~550 MB)
 whispry ffmpeg           # check for FFmpeg, or show how to install it
 whispry download medium  # pre-download a model for offline use
+whispry transcribe talk.mp3 --model large-v3-turbo
+whispry transcribe talk.mp3 --model someone/faster-whisper-persian
 ```
 
 `--device` accepts `auto` (default: GPU if available, else CPU), `cpu`, or
@@ -232,7 +234,12 @@ The transcription is written to a `.txt` file beside the input unless
 
 ## Models
 
-Whispry uses the Small model by default. Each model is downloaded from
+Whispry uses the Small model by default. `--model` takes `tiny`, `base`,
+`small`, `medium`, `large-v3` or `large-v3-turbo`, or any CTranslate2
+(faster-whisper) repository as `owner/repo`. The large models are about
+3 GB and need about 5 GB of GPU memory; turbo is faster with similar
+accuracy. The setup screen lists the built-in models only; custom
+repositories are command-line only. Each model is downloaded from
 Hugging Face on first use and cached in:
 
 - Linux: `~/.cache/whispry/models`

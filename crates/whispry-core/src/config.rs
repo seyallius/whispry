@@ -6,8 +6,12 @@ use std::str::FromStr;
 
 /// Model name and Hugging Face repository, in display order.
 pub const MODEL_REPOSITORIES: &[(&str, &str)] = &[
+    ("tiny", "Systran/faster-whisper-tiny"),
+    ("base", "Systran/faster-whisper-base"),
     ("small", "Systran/faster-whisper-small"),
     ("medium", "Systran/faster-whisper-medium"),
+    ("large-v3", "Systran/faster-whisper-large-v3"),
+    ("large-v3-turbo", "mobiuslabsgmbh/faster-whisper-large-v3-turbo"),
 ];
 
 /// Language code and display name, in display order.
@@ -19,12 +23,24 @@ pub const MAX_CHUNK_MINUTES: f64 = 60.0;
 pub const BEAM_SIZE: u32 = 5;
 pub const SAMPLE_RATE: u32 = 16_000;
 
-/// The Hugging Face repository for a model name, if the model is known.
-pub fn model_repository(model: &str) -> Option<&'static str> {
-    MODEL_REPOSITORIES
-        .iter()
-        .find(|(name, _)| *name == model)
-        .map(|(_, repo)| *repo)
+/// The Hugging Face repository for a model: a name from the table, or an
+/// `owner/repo` of a faster-whisper (CTranslate2) model, used as given.
+pub fn model_repository(model: &str) -> Option<&str> {
+    if let Some((_, repo)) = MODEL_REPOSITORIES.iter().find(|(name, _)| *name == model) {
+        return Some(repo);
+    }
+    let (owner, repo) = model.split_once('/')?;
+    let valid = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with('.')
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
+    (valid(owner) && valid(repo)).then_some(model)
+}
+
+/// The cache folder name for a model (`owner/repo` becomes `owner--repo`).
+pub fn model_folder(model: &str) -> String {
+    model.replace('/', "--")
 }
 
 /// Which compute device the user asked for.
@@ -144,6 +160,17 @@ mod tests {
         let mut config = JobConfig::new("/tmp/talk.mp3");
         config.output = Some(PathBuf::from("/tmp/notes.txt"));
         assert_eq!(config.output_path(), PathBuf::from("/tmp/notes.txt"));
+    }
+
+    #[test]
+    fn models_are_table_names_or_repositories() {
+        assert_eq!(model_repository("small"), Some("Systran/faster-whisper-small"));
+        assert_eq!(model_repository("me/my-model_v2.1"), Some("me/my-model_v2.1"));
+        for bad in ["huge", "a/b/c", "/b", "a/", "../x", "a/..", "a b/c"] {
+            assert_eq!(model_repository(bad), None, "{bad}");
+        }
+        assert_eq!(model_folder("me/my-model"), "me--my-model");
+        assert_eq!(model_folder("small"), "small");
     }
 
     #[test]

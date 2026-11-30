@@ -43,6 +43,7 @@ fn a_missing_file_is_a_usage_error() {
 fn unknown_models_and_languages_are_rejected() {
     for args in [
         ["transcribe", "a.wav", "--model", "huge"],
+        ["transcribe", "a.wav", "--model", "a/b/c"],
         ["transcribe", "a.wav", "--language", "xx"],
         ["transcribe", "a.wav", "--device", "tpu"],
     ] {
