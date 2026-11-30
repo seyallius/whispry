@@ -460,7 +460,7 @@ impl SetupState {
 
     fn model_text(&self, services: &dyn Services) -> String {
         let Some((name, _)) = MODEL_REPOSITORIES.get(self.model) else {
-            return "Custom (any Hugging Face repository)".to_string();
+            return "Custom (Hugging Face repo)".to_string();
         };
         let state = if services.is_model_downloaded(name) {
             "downloaded"
@@ -496,6 +496,7 @@ impl SetupState {
         title: &str,
         input: &TextInput,
         hint: &str,
+        placeholder: &str,
     ) {
         let block = self.field_block(field, title);
         let inner = block.inner(area);
@@ -506,7 +507,7 @@ impl SetupState {
         let (shown, cursor) = input.window(room);
         let mut spans = vec![Span::raw(shown)];
         if input.text().is_empty() && self.focus != field {
-            spans = vec![Span::styled("(none)", theme::dim_style())];
+            spans = vec![Span::styled(placeholder.to_string(), theme::dim_style())];
         }
         frame.render_widget(Paragraph::new(Line::from(spans)), inner);
         if !hint.is_empty() {
@@ -576,6 +577,7 @@ impl SetupState {
             "File",
             &self.file,
             "Ctrl+O browse",
+            "(none)",
         );
 
         let [model_area, language_area] =
@@ -598,9 +600,10 @@ impl SetupState {
                 frame,
                 custom,
                 Field::Custom,
-                "Repository (a faster-whisper model on Hugging Face)",
+                "Hugging Face repository (faster-whisper model)",
                 &self.custom,
                 "",
+                "owner/name, e.g. Systran/faster-whisper-small",
             );
         }
         self.render_devices(frame, device, services);
@@ -763,6 +766,7 @@ impl SetupState {
             "Minutes per chunk",
             &self.chunk,
             "",
+            "(none)",
         );
     }
 }
