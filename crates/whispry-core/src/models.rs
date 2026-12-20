@@ -478,7 +478,7 @@ fn run_converters(
 }
 
 /// Run one converter. `Ok(false)` means it is not installed (the program is
-/// missing, or Python lacks a module it needs); `Ok(true)` means it finished.
+/// missing, or Python or a module it needs is); `Ok(true)` means it finished.
 fn run_converter(
     program: &str,
     prefix: &[&str],
@@ -526,7 +526,8 @@ fn run_converter(
     log.seek(SeekFrom::Start(0))?;
     log.read_to_end(&mut text)?;
     let text = String::from_utf8_lossy(&text);
-    if text.contains("No module named") {
+    // The second is the Windows Store stub that stands in for a missing Python.
+    if text.contains("No module named") || text.contains("Python was not found") {
         return Ok(false);
     }
     let lines: Vec<&str> = text
@@ -1105,6 +1106,22 @@ echo called >> "$(dirname "$out")/calls"
 
         let result = ensure_custom(&server, cache.path(), converters);
         assert!(matches!(result, Err(ModelError::ConverterMissing(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_next_converter_is_tried_when_one_is_not_installed() {
+        let server = serve(transformers_routes(WHISPER_CONFIG, WHISPER_FILES));
+        let cache = tempfile::tempdir().unwrap();
+        let stub = "echo 'Python was not found; run without arguments to install' >&2; exit 9";
+        let converters: &[(&str, &[&str])] = &[
+            ("sh", &["-c", stub, "sh"]),
+            ("whispry-no-such-converter", &[]),
+            ("sh", &["-c", FAKE_CONVERTER, "sh"]),
+        ];
+
+        let path = ensure_custom(&server, cache.path(), converters).unwrap();
+        assert!(is_model_cached("me/whisper-fa", cache.path()), "{path:?}");
     }
 
     #[test]
