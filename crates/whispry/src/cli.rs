@@ -62,7 +62,8 @@ pub struct TranscribeArgs {
     #[arg(long, value_parser = language_codes())]
     pub language: Option<String>,
     /// Model name (tiny, base, small, medium, large-v3, large-v3-turbo) or a
-    /// Hugging Face faster-whisper repository (owner/repo)
+    /// Hugging Face Whisper repository (owner/repo); one that is not
+    /// CTranslate2 yet is converted once, which needs Python (see the README)
     #[arg(long, default_value = DEFAULT_MODEL, value_parser = parse_model)]
     pub model: String,
     /// Compute device; auto uses the GPU when available

@@ -2,17 +2,23 @@
 //!
 //! Models are stored as plain files in `<cache>/<model name>/`, the same
 //! layout earlier versions used, so models downloaded before are found.
+//!
+//! A repository that is already CTranslate2 (faster-whisper) is downloaded
+//! as is. A plain Transformers Whisper checkpoint is converted once with
+//! CTranslate2's own Python converter, when the user has it installed.
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
 
 use crate::cancel::CancelToken;
 use crate::config::{model_folder, model_repository};
 use crate::events::{Event, EventSink, Stage};
 use crate::platform::Os;
+use crate::process::command;
 
 /// Files fetched from the model repository. `.*` matches any extension.
 pub const MODEL_FILES: &[&str] = &[
@@ -63,13 +69,17 @@ fn mel_bins(model: &str) -> u32 {
 /// Make sure the model folder has the audio settings file the engine reads,
 /// writing the standard Whisper settings when the download did not include it.
 pub fn ensure_preprocessor_config(model_dir: &Path, model: &str) -> std::io::Result<()> {
+    write_preprocessor_config(model_dir, mel_bins(model))
+}
+
+fn write_preprocessor_config(model_dir: &Path, mels: u32) -> std::io::Result<()> {
     let path = model_dir.join(PREPROCESSOR_CONFIG);
     if path.is_file() {
         return Ok(());
     }
     std::fs::write(
         path,
-        DEFAULT_PREPROCESSOR_CONFIG.replace("__MELS__", &mel_bins(model).to_string()),
+        DEFAULT_PREPROCESSOR_CONFIG.replace("__MELS__", &mels.to_string()),
     )
 }
 
@@ -87,9 +97,21 @@ pub enum ModelError {
     #[error("Could not save the model: {0}")]
     Io(#[from] std::io::Error),
     #[error(
-        "The model repository is missing {0}; Whispry needs a CTranslate2 (faster-whisper) model"
+        "The model repository is missing {0}; Whispry needs a CTranslate2 (faster-whisper) model, \
+         or a Whisper model it can convert"
     )]
     Incomplete(String),
+    #[error("This is not a Whisper model ({0}); Whispry can only run Whisper models")]
+    NotWhisper(String),
+    #[error(
+        "{0} has to be converted to CTranslate2 first, and that needs Python 3 with the converter. \
+         Install it with: pip install \"ctranslate2<=4.8.5\" transformers torch   \
+         (4.8.5 is the CTranslate2 version built into Whispry). \
+         Or use a model that is already CTranslate2 (faster-whisper)."
+    )]
+    ConverterMissing(String),
+    #[error("Converting the model to CTranslate2 failed:\n{0}")]
+    Conversion(String),
     #[error("Download cancelled")]
     Cancelled,
 }
@@ -179,11 +201,28 @@ fn network_error(error: impl std::fmt::Display) -> ModelError {
     ModelError::Network(error.to_string())
 }
 
+/// What a Hugging Face repository holds.
+enum Remote {
+    /// Already CTranslate2: the files to download.
+    Ready(Vec<RemoteFile>),
+    /// A Transformers checkpoint, to convert. The flags say whether the
+    /// repository has a `tokenizer.json` and its own audio settings file.
+    Transformers { tokenizer: bool, preprocessor: bool },
+}
+
+/// Weight files that mark a Transformers checkpoint.
+const TRANSFORMERS_WEIGHTS: &[&str] = &[
+    "model.safetensors",
+    "model.safetensors.index.json",
+    "pytorch_model.bin",
+    "pytorch_model.bin.index.json",
+];
+
 fn list_files(
     agent: &ureq::Agent,
     endpoint: &str,
     repository: &str,
-) -> Result<Vec<RemoteFile>, ModelError> {
+) -> Result<Remote, ModelError> {
     let url = format!("{endpoint}/api/models/{repository}?blobs=true");
     let text = agent
         .get(&url)
@@ -199,29 +238,63 @@ fn list_files(
         .map_err(network_error)?;
     let listing: serde_json::Value = serde_json::from_str(&text).map_err(network_error)?;
 
-    let mut files: Vec<RemoteFile> = listing["siblings"]
+    let all: Vec<RemoteFile> = listing["siblings"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|entry| {
-            let name = entry["rfilename"].as_str()?;
-            wanted(name).then(|| RemoteFile {
-                name: name.to_string(),
+            Some(RemoteFile {
+                name: entry["rfilename"].as_str()?.to_string(),
                 size: entry["size"].as_u64(),
             })
         })
         .collect();
+    let has = |name: &str| all.iter().any(|file| file.name == name);
 
-    if let Some(missing) = REQUIRED_FILES
-        .iter()
-        .find(|required| !files.iter().any(|file| file.name == **required))
-    {
+    if let Some(missing) = REQUIRED_FILES.iter().find(|required| !has(**required)) {
+        if has("config.json") && TRANSFORMERS_WEIGHTS.iter().any(|weights| has(*weights)) {
+            return Ok(Remote::Transformers {
+                tokenizer: has("tokenizer.json"),
+                preprocessor: has(PREPROCESSOR_CONFIG),
+            });
+        }
         return Err(ModelError::Incomplete((*missing).to_string()));
     }
 
+    let mut files: Vec<RemoteFile> = all.into_iter().filter(|file| wanted(&file.name)).collect();
     // The big file goes last, so a model that has all required files is whole.
     files.sort_by_key(|file| file.name == "model.bin");
-    Ok(files)
+    Ok(Remote::Ready(files))
+}
+
+fn fetch_text(agent: &ureq::Agent, url: &str) -> Result<String, ModelError> {
+    agent
+        .get(url)
+        .call()
+        .map_err(network_error)?
+        .body_mut()
+        .read_to_string()
+        .map_err(network_error)
+}
+
+/// Whether `config.json` (from the Transformers repository) describes a
+/// Whisper model, and if so how many mel bands it expects.
+fn whisper_mel_bins(repository: &str, config: &str) -> Result<u32, ModelError> {
+    let config: serde_json::Value = serde_json::from_str(config).unwrap_or_default();
+    let kind = config["model_type"].as_str().unwrap_or("unknown");
+    let whisper = kind == "whisper"
+        || config["architectures"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|name| name.as_str())
+            .any(|name| name.starts_with("Whisper"));
+    if !whisper {
+        return Err(ModelError::NotWhisper(kind.to_string()));
+    }
+    Ok(config["num_mel_bins"]
+        .as_u64()
+        .map_or_else(|| mel_bins(repository), |bins| bins as u32))
 }
 
 struct Download<'a> {
@@ -281,15 +354,54 @@ impl Download<'_> {
     }
 }
 
+/// How to start the CTranslate2 converter, tried in order: the script pip
+/// installs, then the same module run through Python.
+pub const CONVERTERS: &[(&str, &[&str])] = &[
+    ("ct2-transformers-converter", &[]),
+    ("python3", &["-m", "ctranslate2.converters.transformers"]),
+    ("python", &["-m", "ctranslate2.converters.transformers"]),
+    ("py", &["-m", "ctranslate2.converters.transformers"]),
+];
+
+type Converters<'a> = &'a [(&'a str, &'a [&'a str])];
+
 fn download_model(
     agent: &ureq::Agent,
     endpoint: &str,
     repository: &str,
     destination: &Path,
+    converters: Converters,
     on_event: EventSink,
     cancel: &CancelToken,
 ) -> Result<(), ModelError> {
-    let files = list_files(agent, endpoint, repository)?;
+    let files = match list_files(agent, endpoint, repository)? {
+        Remote::Ready(files) => files,
+        Remote::Transformers {
+            tokenizer,
+            preprocessor,
+        } => {
+            // Check what it is before the converter downloads gigabytes.
+            let url = format!("{endpoint}/{repository}/resolve/main/config.json");
+            let mels = whisper_mel_bins(repository, &fetch_text(agent, &url)?)?;
+            if !tokenizer {
+                return Err(ModelError::Incomplete("tokenizer.json".into()));
+            }
+            let copy: &[&str] = if preprocessor {
+                &["tokenizer.json", PREPROCESSOR_CONFIG]
+            } else {
+                &["tokenizer.json"]
+            };
+            return convert_model(
+                repository,
+                destination,
+                copy,
+                mels,
+                converters,
+                on_event,
+                cancel,
+            );
+        }
+    };
     std::fs::create_dir_all(destination)?;
 
     let sizes: Option<Vec<u64>> = files.iter().map(|file| file.size).collect();
@@ -310,6 +422,120 @@ fn download_model(
     Ok(())
 }
 
+/// Convert a Transformers Whisper repository into `destination`.
+///
+/// The converter downloads the original model itself. It writes to a sibling
+/// folder that is renamed on success, so a failed or cancelled conversion
+/// never leaves something that looks like a finished model.
+fn convert_model(
+    repository: &str,
+    destination: &Path,
+    copy: &[&str],
+    mels: u32,
+    converters: Converters,
+    on_event: EventSink,
+    cancel: &CancelToken,
+) -> Result<(), ModelError> {
+    let mut output = destination.as_os_str().to_owned();
+    output.push(".converting");
+    let output = PathBuf::from(output);
+    let _ = std::fs::remove_dir_all(&output);
+
+    on_event(Event::Log(format!(
+        "{repository} is not CTranslate2 yet. Converting it now: this downloads the original \
+         model and can take several minutes, but happens only once."
+    )));
+    let result = run_converters(repository, &output, copy, converters, cancel).and_then(|()| {
+        write_preprocessor_config(&output, mels)?;
+        let _ = std::fs::remove_dir_all(destination);
+        Ok(std::fs::rename(&output, destination)?)
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&output);
+    }
+    result
+}
+
+fn run_converters(
+    repository: &str,
+    output: &Path,
+    copy: &[&str],
+    converters: Converters,
+    cancel: &CancelToken,
+) -> Result<(), ModelError> {
+    for (program, prefix) in converters {
+        if run_converter(program, prefix, repository, output, copy, cancel)? {
+            return if output.join("model.bin").is_file() {
+                Ok(())
+            } else {
+                Err(ModelError::Conversion(
+                    "the converter finished without writing model.bin".into(),
+                ))
+            };
+        }
+    }
+    Err(ModelError::ConverterMissing(repository.into()))
+}
+
+/// Run one converter. `Ok(false)` means it is not installed (the program is
+/// missing, or Python lacks a module it needs); `Ok(true)` means it finished.
+fn run_converter(
+    program: &str,
+    prefix: &[&str],
+    repository: &str,
+    output: &Path,
+    copy: &[&str],
+    cancel: &CancelToken,
+) -> Result<bool, ModelError> {
+    // The child's output goes to a file: an unread pipe would fill up and
+    // stall it, and inheriting the terminal would garble the TUI.
+    let mut log = tempfile::tempfile()?;
+    let mut converter = command(program);
+    converter
+        .args(prefix)
+        .args(["--model", repository, "--output_dir"])
+        .arg(output)
+        .args(["--quantization", "float16", "--copy_files"])
+        .args(copy)
+        .arg("--force")
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?);
+
+    let mut child = match converter.spawn() {
+        Ok(child) => child,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(ModelError::Conversion(error.to_string())),
+    };
+    let status = loop {
+        if cancel.is_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ModelError::Cancelled);
+        }
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    if status.success() {
+        return Ok(true);
+    }
+
+    let mut text = Vec::new();
+    log.seek(SeekFrom::Start(0))?;
+    log.read_to_end(&mut text)?;
+    let text = String::from_utf8_lossy(&text);
+    if text.contains("No module named") {
+        return Ok(false);
+    }
+    let lines: Vec<&str> = text
+        .split(['\r', '\n'])
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    Err(ModelError::Conversion(lines[lines.len().saturating_sub(5)..].join("\n")))
+}
+
 /// The local model directory, downloading the model if it is missing.
 pub fn ensure_model(
     model: &str,
@@ -318,7 +544,15 @@ pub fn ensure_model(
     directory: Option<&Path>,
 ) -> Result<PathBuf, ModelError> {
     let endpoint = std::env::var("HF_ENDPOINT").unwrap_or_else(|_| DEFAULT_ENDPOINT.to_string());
-    ensure_model_from(&endpoint, &http_agent(), model, on_event, cancel, directory)
+    ensure_model_from(
+        &endpoint,
+        &http_agent(),
+        model,
+        on_event,
+        cancel,
+        directory,
+        CONVERTERS,
+    )
 }
 
 fn ensure_model_from(
@@ -328,6 +562,7 @@ fn ensure_model_from(
     on_event: EventSink,
     cancel: &CancelToken,
     directory: Option<&Path>,
+    converters: Converters,
 ) -> Result<PathBuf, ModelError> {
     let repository = model_repository(model).ok_or_else(|| ModelError::Unknown(model.into()))?;
 
@@ -352,6 +587,7 @@ fn ensure_model_from(
         endpoint.trim_end_matches('/'),
         repository,
         &destination,
+        converters,
         on_event,
         cancel,
     )?;
@@ -599,6 +835,7 @@ mod tests {
             &mut |event| events.push(event),
             &CancelToken::new(),
             Some(cache.path()),
+            &[],
         )
         .unwrap();
 
@@ -652,6 +889,7 @@ mod tests {
             &mut |event| events.push(event),
             &CancelToken::new(),
             Some(cache.path()),
+            &[],
         )
         .unwrap();
         assert_eq!(server.requests.load(Ordering::SeqCst), requests);
@@ -678,6 +916,7 @@ mod tests {
             },
             &cancel,
             Some(cache.path()),
+            &[],
         );
 
         assert!(matches!(result, Err(ModelError::Cancelled)));
@@ -714,6 +953,7 @@ mod tests {
             &mut |_| {},
             &CancelToken::new(),
             Some(cache.path()),
+            &[],
         )
         .unwrap();
         assert_eq!(
@@ -740,10 +980,187 @@ mod tests {
             &mut |_| {},
             &CancelToken::new(),
             Some(cache.path()),
+            &[],
         );
         let message = result.as_ref().unwrap_err().to_string();
         assert!(message.contains("CTranslate2"), "{message}");
         assert!(matches!(result, Err(ModelError::Incomplete(name)) if name == "model.bin"));
+    }
+
+    const WHISPER_CONFIG: &str = r#"{"model_type": "whisper", "architectures": ["WhisperForConditionalGeneration"], "num_mel_bins": 128}"#;
+    const MISSING_CONVERTER: &[(&str, &[&str])] = &[("whispry-no-such-converter", &[])];
+
+    /// A Transformers repository: no `model.bin`, just checkpoint files.
+    fn transformers_routes(config: &str, files: &[&str]) -> HashMap<String, Vec<u8>> {
+        let siblings: Vec<serde_json::Value> = files
+            .iter()
+            .map(|name| serde_json::json!({"rfilename": name, "size": 10}))
+            .collect();
+        HashMap::from([
+            (
+                "/api/models/me/whisper-fa".to_string(),
+                serde_json::json!({ "siblings": siblings })
+                    .to_string()
+                    .into_bytes(),
+            ),
+            (
+                "/me/whisper-fa/resolve/main/config.json".to_string(),
+                config.as_bytes().to_vec(),
+            ),
+        ])
+    }
+
+    const WHISPER_FILES: &[&str] = &[
+        "config.json",
+        "model.safetensors",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "README.md",
+    ];
+
+    fn ensure_custom(
+        server: &Server,
+        cache: &Path,
+        converters: &[(&str, &[&str])],
+    ) -> Result<PathBuf, ModelError> {
+        ensure_model_from(
+            &server.endpoint,
+            &plain_agent(),
+            "me/whisper-fa",
+            &mut |_| {},
+            &CancelToken::new(),
+            Some(cache),
+            converters,
+        )
+    }
+
+    /// A stand-in for the CTranslate2 converter, run as `sh -c SCRIPT sh <args>`.
+    /// It writes the files a conversion produces and logs each call.
+    #[cfg(unix)]
+    const FAKE_CONVERTER: &str = r#"
+out=
+while [ $# -gt 0 ]; do
+  [ "$1" = --output_dir ] && out="$2"
+  shift
+done
+mkdir -p "$out"
+for f in config.json model.bin tokenizer.json; do echo x > "$out/$f"; done
+echo called >> "$(dirname "$out")/calls"
+"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_transformers_whisper_repository_is_converted_once() {
+        let server = serve(transformers_routes(WHISPER_CONFIG, WHISPER_FILES));
+        let cache = tempfile::tempdir().unwrap();
+        let converters: &[(&str, &[&str])] = &[("sh", &["-c", FAKE_CONVERTER, "sh"])];
+
+        let path = ensure_custom(&server, cache.path(), converters).unwrap();
+
+        assert_eq!(path, cache.path().join("me--whisper-fa"));
+        assert!(is_model_cached("me/whisper-fa", cache.path()));
+        assert!(!cache.path().join("me--whisper-fa.converting").exists());
+        // The mel band count comes from the model's own config.
+        let settings: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(path.join(PREPROCESSOR_CONFIG)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(settings["feature_size"], 128);
+        // Only the listing and config.json were fetched; the converter does the rest.
+        assert_eq!(server.requests.load(Ordering::SeqCst), 2);
+
+        let calls = || std::fs::read_to_string(cache.path().join("calls")).unwrap();
+        assert_eq!(calls().lines().count(), 1);
+        ensure_custom(&server, cache.path(), MISSING_CONVERTER).unwrap();
+        assert_eq!(calls().lines().count(), 1, "the cached model is reused");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_conversion_leaves_nothing_behind_and_shows_the_reason() {
+        let server = serve(transformers_routes(WHISPER_CONFIG, WHISPER_FILES));
+        let cache = tempfile::tempdir().unwrap();
+        // sh sees `--model me/whisper-fa --output_dir DIR`, so $4 is the output folder.
+        let converters: &[(&str, &[&str])] = &[(
+            "sh",
+            &["-c", "mkdir -p \"$4\"; echo boom >&2; exit 3", "sh"],
+        )];
+
+        let result = ensure_custom(&server, cache.path(), converters);
+
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("boom"), "{message}");
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_python_without_the_converter_counts_as_not_installed() {
+        let server = serve(transformers_routes(WHISPER_CONFIG, WHISPER_FILES));
+        let cache = tempfile::tempdir().unwrap();
+        let converters: &[(&str, &[&str])] = &[(
+            "sh",
+            &["-c", "echo \"No module named 'ctranslate2'\" >&2; exit 1", "sh"],
+        )];
+
+        let result = ensure_custom(&server, cache.path(), converters);
+        assert!(matches!(result, Err(ModelError::ConverterMissing(_))));
+    }
+
+    #[test]
+    fn a_missing_converter_says_how_to_install_it() {
+        let server = serve(transformers_routes(WHISPER_CONFIG, WHISPER_FILES));
+        let cache = tempfile::tempdir().unwrap();
+
+        let result = ensure_custom(&server, cache.path(), MISSING_CONVERTER);
+
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("pip install"), "{message}");
+        assert!(message.contains("me/whisper-fa"), "{message}");
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_model_that_is_not_whisper_is_rejected_before_converting() {
+        let config = r#"{"model_type": "qwen3_asr", "architectures": ["Qwen3ASRForConditionalGeneration"]}"#;
+        // Like Qwen3-ASR: sharded weights and no tokenizer.json.
+        let files = [
+            "config.json",
+            "model.safetensors.index.json",
+            "model-00001-of-00002.safetensors",
+        ];
+        let server = serve(transformers_routes(config, &files));
+        let cache = tempfile::tempdir().unwrap();
+
+        let result = ensure_custom(&server, cache.path(), MISSING_CONVERTER);
+
+        assert!(matches!(result, Err(ModelError::NotWhisper(kind)) if kind == "qwen3_asr"));
+        assert_eq!(server.requests.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_checkpoint_without_a_tokenizer_cannot_be_converted() {
+        let files = ["config.json", "model.safetensors"];
+        let server = serve(transformers_routes(WHISPER_CONFIG, &files));
+        let cache = tempfile::tempdir().unwrap();
+
+        let result = ensure_custom(&server, cache.path(), MISSING_CONVERTER);
+
+        assert!(matches!(result, Err(ModelError::Incomplete(name)) if name == "tokenizer.json"));
+    }
+
+    #[test]
+    fn whisper_configs_are_recognized_and_give_their_mel_bands() {
+        let bins = |config: &str| whisper_mel_bins("me/model", config).ok();
+        assert_eq!(bins(WHISPER_CONFIG), Some(128));
+        assert_eq!(bins(r#"{"model_type": "whisper"}"#), Some(80));
+        assert_eq!(
+            bins(r#"{"architectures": ["WhisperForConditionalGeneration"]}"#),
+            Some(80)
+        );
+        assert_eq!(bins(r#"{"model_type": "whisper", "num_mel_bins": 80}"#), Some(80));
+        assert_eq!(bins(r#"{"model_type": "bert"}"#), None);
+        assert_eq!(bins("not json"), None);
     }
 
     #[test]
@@ -758,6 +1175,7 @@ mod tests {
                 &mut |_| {},
                 &CancelToken::new(),
                 Some(cache.path()),
+                &[],
             )
         };
         assert!(matches!(ensure("small"), Err(ModelError::Network(_))));

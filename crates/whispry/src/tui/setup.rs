@@ -657,7 +657,7 @@ impl SetupState {
                 frame,
                 custom,
                 Field::Custom,
-                "Hugging Face repository (faster-whisper model)",
+                "Hugging Face repository (Whisper model)",
                 &self.custom,
                 "",
                 "owner/name, e.g. Systran/faster-whisper-small",

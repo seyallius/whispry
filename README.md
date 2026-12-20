@@ -107,7 +107,7 @@ recording. Regenerate them with `scripts/screenshots.py`._
   three-minute one
 - **Cuts at pauses, not mid-word:** each chunk ends in a quiet moment
 - **Persian and English**, or let Whispry detect the language
-- **Six built-in models** (tiny to large-v3-turbo) or any faster-whisper Hugging Face repository, downloaded once and then used offline
+- **Six built-in models** (tiny to large-v3-turbo) or any Whisper model on Hugging Face (faster-whisper ones directly, others converted once), downloaded once and then used offline
 - **Terminal UI for people, command line for scripts**, both powered by the
   same engine
 - **Timestamped UTF-8 text** you can search, edit, or share
@@ -235,13 +235,11 @@ The transcription is written to a `.txt` file beside the input unless
 ## Models
 
 Whispry uses the Small model by default. `--model` takes `tiny`, `base`,
-`small`, `medium`, `large-v3` or `large-v3-turbo`, or any CTranslate2
-(faster-whisper) repository as `owner/repo`. The large models are about
+`small`, `medium`, `large-v3` or `large-v3-turbo`, or any Whisper
+repository on Hugging Face as `owner/repo`. The large models are about
 3 GB and need about 5 GB of GPU memory; turbo is faster with similar
 accuracy. In the setup screen, pick "Custom" to type a repository.
-Anything that is not a CTranslate2 model (for example a plain PyTorch
-Whisper repository) is refused before downloading. Each model is downloaded from
-Hugging Face on first use and cached in:
+Each model is downloaded from Hugging Face on first use and cached in:
 
 - Linux: `~/.cache/whispry/models`
 - macOS: `~/Library/Caches/whispry/models`
@@ -249,6 +247,29 @@ Hugging Face on first use and cached in:
 
 Set `WHISPRY_MODEL_DIR` to use another folder. After a model is cached,
 transcription works offline.
+
+### Other Whisper models on Hugging Face
+
+Whispry runs [CTranslate2](https://github.com/OpenNMT/CTranslate2) models.
+
+- **Already CTranslate2** (a `model.bin` file; usually named
+  `faster-whisper-…` or `…-ct2`): downloaded and used as is.
+- **A plain Transformers Whisper model** (`model.safetensors`, like most
+  fine-tunes): Whispry converts it once with CTranslate2's converter, then
+  caches the result like any other model. This needs Python 3 and:
+
+  ```
+  pip install "ctranslate2<=4.8.5" transformers torch
+  ```
+
+  (4.8.5 is the CTranslate2 version built into Whispry.) The conversion
+  downloads the original model, which can take several minutes. Without
+  Python, Whispry tells you this and stops.
+- **Not Whisper** (for example Qwen3-ASR): refused, because the engine only
+  runs Whisper models.
+
+The repository needs a `tokenizer.json`. Whispry reads the number of mel
+bands from the model's own config, so fine-tunes of large-v3 work too.
 
 ## How it works
 
