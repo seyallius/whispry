@@ -148,7 +148,7 @@ pub fn find_cached_model(model: &str, directory: Option<&Path>) -> Option<PathBu
     candidates
         .into_iter()
         .find(|candidate| is_model_cached(model, candidate))
-        .map(|candidate| candidate.join(model))
+        .map(|candidate| candidate.join(model_folder(model)))
 }
 
 fn wanted(name: &str) -> bool {
@@ -447,6 +447,16 @@ mod tests {
             Some(dir.path().join("small"))
         );
         assert_eq!(find_cached_model("medium", Some(dir.path())), None);
+    }
+
+    #[test]
+    fn finds_a_cached_custom_repository_in_its_own_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_model(dir.path(), "me--whisper-fa");
+        assert_eq!(
+            find_cached_model("me/whisper-fa", Some(dir.path())),
+            Some(dir.path().join("me--whisper-fa"))
+        );
     }
 
     #[test]
