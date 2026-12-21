@@ -218,11 +218,7 @@ const TRANSFORMERS_WEIGHTS: &[&str] = &[
     "pytorch_model.bin.index.json",
 ];
 
-fn list_files(
-    agent: &ureq::Agent,
-    endpoint: &str,
-    repository: &str,
-) -> Result<Remote, ModelError> {
+fn list_files(agent: &ureq::Agent, endpoint: &str, repository: &str) -> Result<Remote, ModelError> {
     let url = format!("{endpoint}/api/models/{repository}?blobs=true");
     let text = agent
         .get(&url)
@@ -251,8 +247,8 @@ fn list_files(
         .collect();
     let has = |name: &str| all.iter().any(|file| file.name == name);
 
-    if let Some(missing) = REQUIRED_FILES.iter().find(|required| !has(**required)) {
-        if has("config.json") && TRANSFORMERS_WEIGHTS.iter().any(|weights| has(*weights)) {
+    if let Some(missing) = REQUIRED_FILES.iter().find(|required| !has(required)) {
+        if has("config.json") && TRANSFORMERS_WEIGHTS.iter().any(|weights| has(weights)) {
             return Ok(Remote::Transformers {
                 tokenizer: has("tokenizer.json"),
                 preprocessor: has(PREPROCESSOR_CONFIG),
@@ -534,7 +530,9 @@ fn run_converter(
         .split(['\r', '\n'])
         .filter(|line| !line.trim().is_empty())
         .collect();
-    Err(ModelError::Conversion(lines[lines.len().saturating_sub(5)..].join("\n")))
+    Err(ModelError::Conversion(
+        lines[lines.len().saturating_sub(5)..].join("\n"),
+    ))
 }
 
 /// The local model directory, downloading the model if it is missing.
@@ -1062,10 +1060,9 @@ echo called >> "$(dirname "$out")/calls"
         assert!(is_model_cached("me/whisper-fa", cache.path()));
         assert!(!cache.path().join("me--whisper-fa.converting").exists());
         // The mel band count comes from the model's own config.
-        let settings: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(path.join(PREPROCESSOR_CONFIG)).unwrap(),
-        )
-        .unwrap();
+        let settings: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path.join(PREPROCESSOR_CONFIG)).unwrap())
+                .unwrap();
         assert_eq!(settings["feature_size"], 128);
         // Only the listing and config.json were fetched; the converter does the rest.
         assert_eq!(server.requests.load(Ordering::SeqCst), 2);
@@ -1101,7 +1098,11 @@ echo called >> "$(dirname "$out")/calls"
         let cache = tempfile::tempdir().unwrap();
         let converters: &[(&str, &[&str])] = &[(
             "sh",
-            &["-c", "echo \"No module named 'ctranslate2'\" >&2; exit 1", "sh"],
+            &[
+                "-c",
+                "echo \"No module named 'ctranslate2'\" >&2; exit 1",
+                "sh",
+            ],
         )];
 
         let result = ensure_custom(&server, cache.path(), converters);
@@ -1139,7 +1140,8 @@ echo called >> "$(dirname "$out")/calls"
 
     #[test]
     fn a_model_that_is_not_whisper_is_rejected_before_converting() {
-        let config = r#"{"model_type": "qwen3_asr", "architectures": ["Qwen3ASRForConditionalGeneration"]}"#;
+        let config =
+            r#"{"model_type": "qwen3_asr", "architectures": ["Qwen3ASRForConditionalGeneration"]}"#;
         // Like Qwen3-ASR: sharded weights and no tokenizer.json.
         let files = [
             "config.json",
@@ -1175,7 +1177,10 @@ echo called >> "$(dirname "$out")/calls"
             bins(r#"{"architectures": ["WhisperForConditionalGeneration"]}"#),
             Some(80)
         );
-        assert_eq!(bins(r#"{"model_type": "whisper", "num_mel_bins": 80}"#), Some(80));
+        assert_eq!(
+            bins(r#"{"model_type": "whisper", "num_mel_bins": 80}"#),
+            Some(80)
+        );
         assert_eq!(bins(r#"{"model_type": "bert"}"#), None);
         assert_eq!(bins("not json"), None);
     }
