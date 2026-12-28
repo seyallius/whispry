@@ -7,6 +7,7 @@
 //! as is. A plain Transformers Whisper checkpoint is converted once with
 //! CTranslate2's own Python converter, when the user has it installed.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -161,16 +162,54 @@ pub fn is_model_cached(model: &str, directory: &Path) -> bool {
         .all(|name| destination.join(name).is_file())
 }
 
-/// The directory of an already-downloaded model, if any.
-pub fn find_cached_model(model: &str, directory: Option<&Path>) -> Option<PathBuf> {
+fn model_directories(directory: Option<&Path>) -> Vec<PathBuf> {
     let mut candidates = vec![directory.map_or_else(default_model_directory, Path::to_path_buf)];
     if directory.is_none() {
         candidates.extend(bundled_model_directory());
     }
     candidates
+}
+
+/// The directory of an already-downloaded model, if any.
+pub fn find_cached_model(model: &str, directory: Option<&Path>) -> Option<PathBuf> {
+    model_directories(directory)
         .into_iter()
         .find(|candidate| is_model_cached(model, candidate))
         .map(|candidate| candidate.join(model_folder(model)))
+}
+
+/// The Hugging Face repository stored in a custom model folder, if it is one.
+fn model_from_folder(folder: &str) -> Option<String> {
+    let (owner, repo) = folder.split_once("--")?;
+    let model = format!("{owner}/{repo}");
+    model_repository(&model)?;
+    Some(model)
+}
+
+/// Complete custom models already in the cache, as `owner/repo` names, sorted.
+pub fn downloaded_custom_models(directory: Option<&Path>) -> Vec<String> {
+    let mut models = BTreeSet::new();
+    for root in model_directories(directory) {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(folder) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let Some(model) = model_from_folder(&folder) else {
+                continue;
+            };
+            if is_model_cached(&model, &root) {
+                models.insert(model);
+            }
+        }
+    }
+    models.into_iter().collect()
 }
 
 fn wanted(name: &str) -> bool {
@@ -691,6 +730,25 @@ mod tests {
         assert_eq!(
             find_cached_model("me/whisper-fa", Some(dir.path())),
             Some(dir.path().join("me--whisper-fa"))
+        );
+    }
+
+    #[test]
+    fn lists_only_complete_custom_models_in_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_model(dir.path(), "small");
+        fake_model(dir.path(), "me--whisper-fa");
+        fake_model(dir.path(), "other--model_v2--int8");
+        fake_model(dir.path(), "broken--model");
+        std::fs::remove_file(dir.path().join("broken--model/model.bin")).unwrap();
+        std::fs::create_dir_all(dir.path().join("empty--folder")).unwrap();
+        std::fs::create_dir_all(dir.path().join("stray")).unwrap();
+        assert_eq!(
+            downloaded_custom_models(Some(dir.path())),
+            vec![
+                "me/whisper-fa".to_string(),
+                "other/model_v2--int8".to_string()
+            ]
         );
     }
 

@@ -24,6 +24,8 @@ pub enum JobMessage {
 pub trait Services {
     fn system(&self) -> &SystemInfo;
     fn is_model_downloaded(&self, model: &str) -> bool;
+    /// Already-downloaded custom repositories, as `owner/repo`.
+    fn downloaded_custom_models(&self) -> Vec<String>;
     fn validate(&self, config: &JobConfig) -> Vec<String>;
     fn find_ffmpeg(&self) -> Option<FFmpeg>;
     fn ffmpeg_install_steps(&self) -> Vec<String>;
@@ -51,6 +53,10 @@ impl Services for RealServices {
 
     fn is_model_downloaded(&self, model: &str) -> bool {
         find_cached_model(model, self.environment.model_directory.as_deref()).is_some()
+    }
+
+    fn downloaded_custom_models(&self) -> Vec<String> {
+        whispry_core::models::downloaded_custom_models(self.environment.model_directory.as_deref())
     }
 
     fn validate(&self, config: &JobConfig) -> Vec<String> {

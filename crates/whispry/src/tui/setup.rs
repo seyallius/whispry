@@ -20,6 +20,13 @@ use super::theme::{self, Hit};
 /// The big logo needs this many rows; shorter terminals get a one-line title.
 const TALL: u16 = 28;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ModelSelection {
+    BuiltIn(usize),
+    Downloaded(String),
+    Custom,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     File,
@@ -59,8 +66,7 @@ struct DeviceRow {
 
 pub struct SetupState {
     pub file: TextInput,
-    /// An index into `MODEL_REPOSITORIES`; one past the end means a custom repository.
-    pub model: usize,
+    model: ModelSelection,
     pub custom: TextInput,
     /// 0 is auto-detect; the rest follow `LANGUAGES`.
     pub language: usize,
@@ -111,10 +117,12 @@ impl SetupState {
             file: TextInput::new(
                 &initial_file.map_or_else(String::new, |p| p.display().to_string()),
             ),
-            model: MODEL_REPOSITORIES
-                .iter()
-                .position(|(name, _)| *name == DEFAULT_MODEL)
-                .unwrap_or(0),
+            model: ModelSelection::BuiltIn(
+                MODEL_REPOSITORIES
+                    .iter()
+                    .position(|(name, _)| *name == DEFAULT_MODEL)
+                    .unwrap_or(0),
+            ),
             custom: TextInput::new(""),
             language: 0,
             device: 0,
@@ -127,7 +135,28 @@ impl SetupState {
     }
 
     fn is_custom(&self) -> bool {
-        self.model == MODEL_REPOSITORIES.len()
+        self.model == ModelSelection::Custom
+    }
+
+    /// Every row in the model list: built-ins, downloaded custom models, Custom.
+    fn model_rows(&self, services: &dyn Services) -> Vec<ModelSelection> {
+        let mut rows: Vec<ModelSelection> = (0..MODEL_REPOSITORIES.len())
+            .map(ModelSelection::BuiltIn)
+            .collect();
+        rows.extend(
+            services
+                .downloaded_custom_models()
+                .into_iter()
+                .map(ModelSelection::Downloaded),
+        );
+        rows.push(ModelSelection::Custom);
+        rows
+    }
+
+    fn selected_model_index(&self, rows: &[ModelSelection]) -> usize {
+        rows.iter()
+            .position(|row| *row == self.model)
+            .unwrap_or(rows.len().saturating_sub(1))
     }
 
     pub fn device_choice(&self) -> DeviceChoice {
@@ -209,9 +238,10 @@ impl SetupState {
     pub fn build_config(&self, services: &dyn Services) -> Result<JobConfig, Vec<String>> {
         let mut problems = Vec::new();
         let mut config = JobConfig::new(normalize_path(self.file.text()));
-        config.model = match MODEL_REPOSITORIES.get(self.model) {
-            Some((name, _)) => name.to_string(),
-            None => self.custom.text().trim().to_string(),
+        config.model = match &self.model {
+            ModelSelection::BuiltIn(index) => MODEL_REPOSITORIES[*index].0.to_string(),
+            ModelSelection::Downloaded(repository) => repository.clone(),
+            ModelSelection::Custom => self.custom.text().trim().to_string(),
         };
         config.language = self
             .language
@@ -361,7 +391,11 @@ impl SetupState {
             _ => return,
         };
         match self.focus {
-            Field::Model => self.model = cycle(self.model, MODEL_REPOSITORIES.len() + 1, forward),
+            Field::Model => {
+                let rows = self.model_rows(services);
+                let next = cycle(self.selected_model_index(&rows), rows.len(), forward);
+                self.model = rows[next].clone();
+            }
             Field::Language => self.language = cycle(self.language, LANGUAGES.len() + 1, forward),
             Field::Device => self.change_device(services, forward),
             Field::Compute => {
@@ -476,11 +510,18 @@ impl SetupState {
         format!("{} ({state})", capitalize(name))
     }
 
-    fn model_text(&self, services: &dyn Services) -> String {
-        match MODEL_REPOSITORIES.get(self.model) {
-            Some((name, _)) => Self::model_label(name, services),
-            None => CUSTOM_LABEL.to_string(),
+    fn model_row_label(row: &ModelSelection, services: &dyn Services) -> String {
+        match row {
+            ModelSelection::BuiltIn(index) => {
+                Self::model_label(MODEL_REPOSITORIES[*index].0, services)
+            }
+            ModelSelection::Downloaded(repository) => format!("{repository} (downloaded)"),
+            ModelSelection::Custom => CUSTOM_LABEL.to_string(),
         }
+    }
+
+    fn model_text(&self, services: &dyn Services) -> String {
+        Self::model_row_label(&self.model, services)
     }
 
     /// The title, rows and current row of the full list for a choice.
@@ -491,12 +532,13 @@ impl SetupState {
     ) -> Option<(&'static str, Vec<String>, usize)> {
         match kind {
             Choice::Model => {
-                let mut rows: Vec<String> = MODEL_REPOSITORIES
+                let model_rows = self.model_rows(services);
+                let selected = self.selected_model_index(&model_rows);
+                let rows = model_rows
                     .iter()
-                    .map(|(name, _)| Self::model_label(name, services))
+                    .map(|row| Self::model_row_label(row, services))
                     .collect();
-                rows.push(CUSTOM_LABEL.to_string());
-                Some(("Model", rows, self.model))
+                Some(("Model", rows, selected))
             }
             Choice::Language => {
                 let mut rows = vec!["Auto-detect".to_string()];
@@ -512,10 +554,12 @@ impl SetupState {
     }
 
     /// Apply a row picked from the full list.
-    pub fn set_choice(&mut self, kind: Choice, index: usize) {
+    pub fn set_choice(&mut self, kind: Choice, index: usize, services: &dyn Services) {
         match kind {
             Choice::Model => {
-                self.model = index;
+                if let Some(row) = self.model_rows(services).get(index) {
+                    self.model = row.clone();
+                }
                 if self.is_custom() {
                     self.focus = Field::Custom;
                 }

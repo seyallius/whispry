@@ -216,7 +216,7 @@ impl App {
                     theme::set_theme(index);
                     theme::save_theme();
                 } else {
-                    self.setup.set_choice(kind, index);
+                    self.setup.set_choice(kind, index, self.services.as_ref());
                 }
                 self.choice = None;
             }

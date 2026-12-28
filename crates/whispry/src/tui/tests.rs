@@ -21,6 +21,7 @@ use super::setup::normalize_path;
 struct FakeServices {
     system: SystemInfo,
     downloaded: Vec<&'static str>,
+    custom_downloaded: Vec<&'static str>,
 }
 
 impl FakeServices {
@@ -33,6 +34,7 @@ impl FakeServices {
                 devices: vec![cuda_option(Os::Linux, Ok(gpus), &[], true), detect_cpu()],
             },
             downloaded: vec!["small"],
+            custom_downloaded: Vec::new(),
         }
     }
 }
@@ -42,7 +44,13 @@ impl Services for FakeServices {
         &self.system
     }
     fn is_model_downloaded(&self, model: &str) -> bool {
-        self.downloaded.contains(&model)
+        self.downloaded.contains(&model) || self.custom_downloaded.contains(&model)
+    }
+    fn downloaded_custom_models(&self) -> Vec<String> {
+        self.custom_downloaded
+            .iter()
+            .map(|model| (*model).to_string())
+            .collect()
     }
     fn validate(&self, config: &JobConfig) -> Vec<String> {
         validate_config(config)
@@ -247,6 +255,36 @@ fn a_custom_repository_can_be_typed_in() {
     type_text(&mut app, "me/my-model");
     ctrl(&mut app, 's');
     assert_eq!(last_started().model, "me/my-model");
+}
+
+#[test]
+fn downloaded_custom_models_are_listed_and_can_be_chosen() {
+    let mut services = FakeServices::new(0);
+    services.custom_downloaded = vec![
+        "Abol0pati/whisper-large-v3-turbo-persian-ct2",
+        "MohammadBeigi/faster-whisper-large-v3-turbo-persian-int8",
+    ];
+    let (mut app, _dir, _) = app_with_file(services);
+    screen(&app, 100, 34);
+    click(&mut app, Hit::Setup(super::setup::Field::Model));
+    let list = screen(&app, 100, 34);
+    for expected in [
+        "Abol0pati/whisper-large-v3-turbo-persian-ct2 (downloaded)",
+        "MohammadBeigi/faster-whisper-large-v3-turbo-persian-int8 (downloaded)",
+        "Custom (Hugging Face repo)",
+    ] {
+        assert!(list.contains(expected), "missing {expected:?} in:\n{list}");
+    }
+    // Six built-in models come first, then the downloaded custom ones.
+    click(&mut app, Hit::Choice(6));
+    let setup = screen(&app, 100, 34);
+    assert!(!setup.contains("Hugging Face repository"), "{setup}");
+    assert!(setup.contains("Abol0pati/"), "{setup}");
+    ctrl(&mut app, 's');
+    assert_eq!(
+        last_started().model,
+        "Abol0pati/whisper-large-v3-turbo-persian-ct2"
+    );
 }
 
 #[test]
