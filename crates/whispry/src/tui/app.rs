@@ -121,7 +121,10 @@ impl App {
         let typing = self.run.is_none()
             && self.picker.is_none()
             && self.ffmpeg_dialog.is_none()
-            && matches!(self.setup.focus, Field::File | Field::Chunk | Field::Custom);
+            && matches!(
+                self.setup.focus,
+                Field::File | Field::Chunk | Field::Custom | Field::Tags
+            );
         let opens = key.code == KeyCode::F(1) || (key.code == KeyCode::Char('?') && !typing);
         if opens && !control {
             self.help = Some(0);
@@ -181,7 +184,7 @@ impl App {
 
     fn open_choice(&mut self, kind: Choice) {
         self.choice = match kind {
-            Choice::Theme => Some(ChoiceList::new(
+            Choice::Theme => Some(ChoiceList::from_items(
                 kind,
                 "Theme",
                 theme::theme_names(),
@@ -216,7 +219,7 @@ impl App {
                     theme::set_theme(index);
                     theme::save_theme();
                 } else {
-                    self.setup.set_choice(kind, index);
+                    self.setup.set_choice(kind, index, self.services.as_ref());
                 }
                 self.choice = None;
             }
@@ -341,7 +344,7 @@ impl App {
             }
             Hit::Device(index) => self.setup.pick_device(index, self.services.as_ref()),
             Hit::Arrow(field, forward) => {
-                self.setup.focus_on(field);
+                self.setup.focus_on(field, self.services.as_ref());
                 self.on_key(KeyEvent::from(if forward {
                     KeyCode::Right
                 } else {
@@ -349,7 +352,7 @@ impl App {
                 }));
             }
             Hit::Setup(field) => {
-                self.setup.focus_on(field);
+                self.setup.focus_on(field, self.services.as_ref());
                 match field {
                     Field::Model => self.open_choice(Choice::Model),
                     Field::Language => self.open_choice(Choice::Language),
@@ -366,7 +369,7 @@ impl App {
             && self.ffmpeg_dialog.is_none()
             && self.choice.is_none()
         {
-            self.setup.handle_paste(text);
+            self.setup.handle_paste(text, self.services.as_ref());
         }
     }
 

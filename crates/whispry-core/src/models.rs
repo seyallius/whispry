@@ -7,6 +7,7 @@
 //! as is. A plain Transformers Whisper checkpoint is converted once with
 //! CTranslate2's own Python converter, when the user has it installed.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -161,16 +162,131 @@ pub fn is_model_cached(model: &str, directory: &Path) -> bool {
         .all(|name| destination.join(name).is_file())
 }
 
-/// The directory of an already-downloaded model, if any.
-pub fn find_cached_model(model: &str, directory: Option<&Path>) -> Option<PathBuf> {
+fn model_directories(directory: Option<&Path>) -> Vec<PathBuf> {
     let mut candidates = vec![directory.map_or_else(default_model_directory, Path::to_path_buf)];
     if directory.is_none() {
         candidates.extend(bundled_model_directory());
     }
     candidates
+}
+
+/// The directory of an already-downloaded model, if any.
+pub fn find_cached_model(model: &str, directory: Option<&Path>) -> Option<PathBuf> {
+    model_directories(directory)
         .into_iter()
         .find(|candidate| is_model_cached(model, candidate))
         .map(|candidate| candidate.join(model_folder(model)))
+}
+
+/// The Hugging Face repository stored in a custom model folder, if it is one.
+fn model_from_folder(folder: &str) -> Option<String> {
+    let (owner, repo) = folder.split_once("--")?;
+    let model = format!("{owner}/{repo}");
+    model_repository(&model)?;
+    Some(model)
+}
+
+/// File inside a model folder where the user's own tags are stored.
+const MODEL_TAGS_FILE: &str = ".whispry-tags";
+
+/// Parse comma- or newline-separated model tags, dropping blanks and duplicates.
+pub fn parse_model_tags(text: &str) -> Vec<String> {
+    let mut tags = Vec::new();
+    for tag in text.split([',', '\n', '\r']) {
+        let tag = tag.trim();
+        if !tag.is_empty() && !tags.iter().any(|existing| existing == tag) {
+            tags.push(tag.to_string());
+        }
+    }
+    tags
+}
+
+/// The tags saved for a model folder, if any.
+pub fn read_model_tags(model_dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(model_dir.join(MODEL_TAGS_FILE))
+        .map(|text| parse_model_tags(&text))
+        .unwrap_or_default()
+}
+
+/// Save the user's tags for a model folder. No file is kept when there are none.
+pub fn write_model_tags(model_dir: &Path, tags: &[String]) -> std::io::Result<()> {
+    let path = model_dir.join(MODEL_TAGS_FILE);
+    if tags.is_empty() {
+        return match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        };
+    }
+    let mut text = tags.join("\n");
+    text.push('\n');
+    std::fs::write(path, text)
+}
+
+fn model_destination(model: &str, directory: Option<&Path>) -> PathBuf {
+    directory
+        .map_or_else(default_model_directory, Path::to_path_buf)
+        .join(model_folder(model))
+}
+
+fn model_tags_directory(model: &str, directory: Option<&Path>) -> Option<PathBuf> {
+    model_repository(model)?;
+    Some(find_cached_model(model, directory).unwrap_or_else(|| model_destination(model, directory)))
+}
+
+/// The tags saved for a model, whether or not it has been downloaded yet.
+pub fn load_model_tags(model: &str, directory: Option<&Path>) -> Vec<String> {
+    model_tags_directory(model, directory)
+        .map(|target| read_model_tags(&target))
+        .unwrap_or_default()
+}
+
+/// Save tags for a model, even before it has been downloaded.
+///
+/// For a cached model the tags go in its cache folder. For a custom repository
+/// that is not downloaded yet, its future folder is created so the tags remain
+/// once the download finishes.
+pub fn save_model_tags(
+    model: &str,
+    directory: Option<&Path>,
+    tags: &[String],
+) -> std::io::Result<()> {
+    let target = model_tags_directory(model, directory).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("Unknown model: {model}"),
+        )
+    })?;
+    if !tags.is_empty() {
+        std::fs::create_dir_all(&target)?;
+    }
+    write_model_tags(&target, tags)
+}
+
+/// Complete custom models already in the cache, as `owner/repo` names, sorted.
+pub fn downloaded_custom_models(directory: Option<&Path>) -> Vec<String> {
+    let mut models = BTreeSet::new();
+    for root in model_directories(directory) {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(folder) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let Some(model) = model_from_folder(&folder) else {
+                continue;
+            };
+            if is_model_cached(&model, &root) {
+                models.insert(model);
+            }
+        }
+    }
+    models.into_iter().collect()
 }
 
 fn wanted(name: &str) -> bool {
@@ -436,6 +552,7 @@ fn convert_model(
     output.push(".converting");
     let output = PathBuf::from(output);
     let _ = std::fs::remove_dir_all(&output);
+    let tags = std::fs::read(destination.join(MODEL_TAGS_FILE)).ok();
 
     on_event(Event::Log(format!(
         "{repository} is not CTranslate2 yet. Converting it now: this downloads the original \
@@ -443,6 +560,9 @@ fn convert_model(
     )));
     let result = run_converters(repository, &output, copy, converters, cancel).and_then(|()| {
         write_preprocessor_config(&output, mels)?;
+        if let Some(tags) = tags {
+            std::fs::write(output.join(MODEL_TAGS_FILE), tags)?;
+        }
         let _ = std::fs::remove_dir_all(destination);
         Ok(std::fs::rename(&output, destination)?)
     });
@@ -574,9 +694,7 @@ fn ensure_model_from(
         return Ok(cached);
     }
 
-    let destination = directory
-        .map_or_else(default_model_directory, Path::to_path_buf)
-        .join(model_folder(model));
+    let destination = model_destination(model, directory);
     on_event(Event::Log(format!(
         "Downloading model {model} to {}",
         destination.display()
@@ -692,6 +810,56 @@ mod tests {
             find_cached_model("me/whisper-fa", Some(dir.path())),
             Some(dir.path().join("me--whisper-fa"))
         );
+    }
+
+    #[test]
+    fn lists_only_complete_custom_models_in_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        fake_model(dir.path(), "small");
+        fake_model(dir.path(), "me--whisper-fa");
+        fake_model(dir.path(), "other--model_v2--int8");
+        fake_model(dir.path(), "broken--model");
+        std::fs::remove_file(dir.path().join("broken--model/model.bin")).unwrap();
+        std::fs::create_dir_all(dir.path().join("empty--folder")).unwrap();
+        std::fs::create_dir_all(dir.path().join("stray")).unwrap();
+        assert_eq!(
+            downloaded_custom_models(Some(dir.path())),
+            vec![
+                "me/whisper-fa".to_string(),
+                "other/model_v2--int8".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn saves_and_reads_manual_model_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_model_tags(dir.path()).is_empty());
+        let tags = parse_model_tags(" Persian, fast, Persian , ,\n offline ");
+        assert_eq!(tags, vec!["Persian", "fast", "offline"]);
+        write_model_tags(dir.path(), &tags).unwrap();
+        assert_eq!(read_model_tags(dir.path()), tags);
+        write_model_tags(dir.path(), &[]).unwrap();
+        assert!(read_model_tags(dir.path()).is_empty());
+        assert!(!dir.path().join(MODEL_TAGS_FILE).exists());
+    }
+
+    #[test]
+    fn keeps_tags_for_a_custom_model_until_it_is_downloaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let tags = vec!["Persian".to_string(), "fast".to_string()];
+        save_model_tags("me/whisper-fa", Some(dir.path()), &tags).unwrap();
+        assert!(downloaded_custom_models(Some(dir.path())).is_empty());
+        let model_dir = dir.path().join("me--whisper-fa");
+        assert_eq!(read_model_tags(&model_dir), tags);
+        assert_eq!(load_model_tags("me/whisper-fa", Some(dir.path())), tags);
+        assert!(load_model_tags("bad model", Some(dir.path())).is_empty());
+        fake_model(dir.path(), "me--whisper-fa");
+        assert_eq!(
+            downloaded_custom_models(Some(dir.path())),
+            vec!["me/whisper-fa"]
+        );
+        assert_eq!(read_model_tags(&model_dir), tags);
     }
 
     #[test]

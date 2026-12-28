@@ -10,7 +10,7 @@ use whispry_core::cancel::CancelToken;
 use whispry_core::config::{JobConfig, validate_config};
 use whispry_core::events::Event;
 use whispry_core::ffmpeg::{FFmpeg, find_ffmpeg, install_instructions};
-use whispry_core::models::find_cached_model;
+use whispry_core::models::{find_cached_model, load_model_tags, save_model_tags};
 use whispry_core::platform::{Os, SystemInfo};
 use whispry_core::transcriber::{JobEnvironment, JobError, JobSummary, run_job};
 
@@ -24,6 +24,12 @@ pub enum JobMessage {
 pub trait Services {
     fn system(&self) -> &SystemInfo;
     fn is_model_downloaded(&self, model: &str) -> bool;
+    /// Already-downloaded custom repositories, as `owner/repo`.
+    fn downloaded_custom_models(&self) -> Vec<String>;
+    /// The user's tags for a downloaded model.
+    fn model_tags(&self, model: &str) -> Vec<String>;
+    /// Replace the user's tags for a downloaded model.
+    fn set_model_tags(&self, model: &str, tags: &[String]) -> Result<(), String>;
     fn validate(&self, config: &JobConfig) -> Vec<String>;
     fn find_ffmpeg(&self) -> Option<FFmpeg>;
     fn ffmpeg_install_steps(&self) -> Vec<String>;
@@ -51,6 +57,19 @@ impl Services for RealServices {
 
     fn is_model_downloaded(&self, model: &str) -> bool {
         find_cached_model(model, self.environment.model_directory.as_deref()).is_some()
+    }
+
+    fn downloaded_custom_models(&self) -> Vec<String> {
+        whispry_core::models::downloaded_custom_models(self.environment.model_directory.as_deref())
+    }
+
+    fn model_tags(&self, model: &str) -> Vec<String> {
+        load_model_tags(model, self.environment.model_directory.as_deref())
+    }
+
+    fn set_model_tags(&self, model: &str, tags: &[String]) -> Result<(), String> {
+        save_model_tags(model, self.environment.model_directory.as_deref(), tags)
+            .map_err(|error| error.to_string())
     }
 
     fn validate(&self, config: &JobConfig) -> Vec<String> {

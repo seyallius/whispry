@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
@@ -21,6 +22,8 @@ use super::setup::normalize_path;
 struct FakeServices {
     system: SystemInfo,
     downloaded: Vec<&'static str>,
+    custom_downloaded: Vec<&'static str>,
+    tags: RefCell<HashMap<String, Vec<String>>>,
 }
 
 impl FakeServices {
@@ -33,6 +36,8 @@ impl FakeServices {
                 devices: vec![cuda_option(Os::Linux, Ok(gpus), &[], true), detect_cpu()],
             },
             downloaded: vec!["small"],
+            custom_downloaded: Vec::new(),
+            tags: RefCell::new(HashMap::new()),
         }
     }
 }
@@ -42,7 +47,26 @@ impl Services for FakeServices {
         &self.system
     }
     fn is_model_downloaded(&self, model: &str) -> bool {
-        self.downloaded.contains(&model)
+        self.downloaded.contains(&model) || self.custom_downloaded.contains(&model)
+    }
+    fn downloaded_custom_models(&self) -> Vec<String> {
+        self.custom_downloaded
+            .iter()
+            .map(|model| (*model).to_string())
+            .collect()
+    }
+    fn model_tags(&self, model: &str) -> Vec<String> {
+        self.tags.borrow().get(model).cloned().unwrap_or_default()
+    }
+    fn set_model_tags(&self, model: &str, tags: &[String]) -> Result<(), String> {
+        if tags.is_empty() {
+            self.tags.borrow_mut().remove(model);
+        } else {
+            self.tags
+                .borrow_mut()
+                .insert(model.to_string(), tags.to_vec());
+        }
+        Ok(())
     }
     fn validate(&self, config: &JobConfig) -> Vec<String> {
         validate_config(config)
@@ -247,6 +271,100 @@ fn a_custom_repository_can_be_typed_in() {
     type_text(&mut app, "me/my-model");
     ctrl(&mut app, 's');
     assert_eq!(last_started().model, "me/my-model");
+}
+
+#[test]
+fn downloaded_custom_models_are_listed_and_can_be_chosen() {
+    let mut services = FakeServices::new(0);
+    services.custom_downloaded = vec![
+        "Abol0pati/whisper-large-v3-turbo-persian-ct2",
+        "MohammadBeigi/faster-whisper-large-v3-turbo-persian-int8",
+    ];
+    let (mut app, _dir, _) = app_with_file(services);
+    screen(&app, 100, 34);
+    click(&mut app, Hit::Setup(super::setup::Field::Model));
+    let list = screen(&app, 100, 34);
+    for expected in [
+        "Built-in",
+        "Downloaded custom",
+        "Abol0pati/whisper-large-v3-turbo-persian-ct2 (downloaded)",
+        "MohammadBeigi/faster-whisper-large-v3-turbo-persian-int8 (downloaded)",
+        "Custom (Hugging Face repo)",
+    ] {
+        assert!(list.contains(expected), "missing {expected:?} in:\n{list}");
+    }
+    let built_in = list.find("Small (downloaded)").unwrap();
+    let downloaded_heading = list.find("Downloaded custom").unwrap();
+    let downloaded_model = list
+        .find("Abol0pati/whisper-large-v3-turbo-persian-ct2")
+        .unwrap();
+    assert!(
+        built_in < downloaded_heading && downloaded_heading < downloaded_model,
+        "{list}"
+    );
+    // Six built-in models come first, then the downloaded custom ones.
+    click(&mut app, Hit::Choice(6));
+    let setup = screen(&app, 100, 34);
+    assert!(!setup.contains("Hugging Face repository"), "{setup}");
+    assert!(setup.contains("Abol0pati/"), "{setup}");
+    ctrl(&mut app, 's');
+    assert_eq!(
+        last_started().model,
+        "Abol0pati/whisper-large-v3-turbo-persian-ct2"
+    );
+}
+
+#[test]
+fn downloaded_models_can_be_tagged_by_hand() {
+    let mut services = FakeServices::new(0);
+    services.custom_downloaded = vec!["Abol0pati/whisper-large-v3-turbo-persian-ct2"];
+    let (mut app, _dir, _) = app_with_file(services);
+    screen(&app, 100, 34);
+    click(&mut app, Hit::Setup(super::setup::Field::Model));
+    screen(&app, 100, 34);
+    click(&mut app, Hit::Choice(6));
+    let setup = screen(&app, 100, 38);
+    assert!(setup.contains("Model tags"), "{setup}");
+
+    click(&mut app, Hit::Setup(super::setup::Field::Tags));
+    type_text(&mut app, "Persian, fast");
+    assert!(screen(&app, 100, 38).contains("Persian, fast"));
+
+    click(&mut app, Hit::Setup(super::setup::Field::Model));
+    let list = screen(&app, 100, 38);
+    assert!(
+        list.contains("Abol0pati/whisper-large-v3-turbo-persian-ct2 (downloaded) [Persian, fast]"),
+        "{list}"
+    );
+}
+
+#[test]
+fn new_custom_models_can_be_tagged_before_download() {
+    let (mut app, _dir, _) = app_with_file(FakeServices::new(0));
+    screen(&app, 100, 34);
+    click(&mut app, Hit::Setup(super::setup::Field::Model));
+    screen(&app, 100, 34);
+    click(&mut app, Hit::Choice(6));
+    let setup = screen(&app, 100, 40);
+    assert!(
+        setup.contains("Hugging Face repository") && setup.contains("Model tags"),
+        "{setup}"
+    );
+
+    click(&mut app, Hit::Setup(super::setup::Field::Custom));
+    type_text(&mut app, "me/my-model");
+    click(&mut app, Hit::Setup(super::setup::Field::Tags));
+    type_text(&mut app, "Persian, fast");
+    assert!(screen(&app, 100, 40).contains("Persian, fast"));
+
+    click(&mut app, Hit::Setup(super::setup::Field::Model));
+    screen(&app, 100, 40);
+    click(&mut app, Hit::Choice(6));
+    let setup = screen(&app, 100, 40);
+    assert!(
+        setup.contains("me/my-model") && setup.contains("Persian, fast"),
+        "{setup}"
+    );
 }
 
 #[test]

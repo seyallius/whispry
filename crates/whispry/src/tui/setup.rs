@@ -10,9 +10,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 use whispry_core::config::{
     DEFAULT_CHUNK_MINUTES, DEFAULT_MODEL, DeviceChoice, JobConfig, LANGUAGES, MODEL_REPOSITORIES,
+    model_repository,
 };
+use whispry_core::models::parse_model_tags;
 
-use super::choice::Choice;
+use super::choice::{Choice, ChoiceRow};
 use super::input::TextInput;
 use super::services::Services;
 use super::theme::{self, Hit};
@@ -20,12 +22,21 @@ use super::theme::{self, Hit};
 /// The big logo needs this many rows; shorter terminals get a one-line title.
 const TALL: u16 = 28;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ModelSelection {
+    BuiltIn(usize),
+    Downloaded(String),
+    Custom,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     File,
     Model,
     /// The repository typed in when the model is "Custom".
     Custom,
+    /// The user's tags for a downloaded or custom model.
+    Tags,
     Language,
     Device,
     Advanced,
@@ -59,9 +70,9 @@ struct DeviceRow {
 
 pub struct SetupState {
     pub file: TextInput,
-    /// An index into `MODEL_REPOSITORIES`; one past the end means a custom repository.
-    pub model: usize,
+    model: ModelSelection,
     pub custom: TextInput,
+    tags: TextInput,
     /// 0 is auto-detect; the rest follow `LANGUAGES`.
     pub language: usize,
     pub device: usize,
@@ -111,11 +122,14 @@ impl SetupState {
             file: TextInput::new(
                 &initial_file.map_or_else(String::new, |p| p.display().to_string()),
             ),
-            model: MODEL_REPOSITORIES
-                .iter()
-                .position(|(name, _)| *name == DEFAULT_MODEL)
-                .unwrap_or(0),
+            model: ModelSelection::BuiltIn(
+                MODEL_REPOSITORIES
+                    .iter()
+                    .position(|(name, _)| *name == DEFAULT_MODEL)
+                    .unwrap_or(0),
+            ),
             custom: TextInput::new(""),
+            tags: TextInput::new(""),
             language: 0,
             device: 0,
             compute: 0,
@@ -127,7 +141,61 @@ impl SetupState {
     }
 
     fn is_custom(&self) -> bool {
-        self.model == MODEL_REPOSITORIES.len()
+        self.model == ModelSelection::Custom
+    }
+
+    fn is_downloaded(&self) -> bool {
+        matches!(self.model, ModelSelection::Downloaded(_))
+    }
+
+    fn tag_target(&self) -> Option<String> {
+        match &self.model {
+            ModelSelection::Downloaded(repository) => Some(repository.clone()),
+            ModelSelection::Custom => {
+                let model = self.custom.text().trim();
+                model_repository(model).map(str::to_string)
+            }
+            ModelSelection::BuiltIn(_) => None,
+        }
+    }
+
+    fn load_tags(&mut self, services: &dyn Services) {
+        let text = self
+            .tag_target()
+            .map(|model| services.model_tags(&model).join(", "))
+            .unwrap_or_default();
+        self.tags.set(&text);
+    }
+
+    fn persist_tags(&mut self, services: &dyn Services) {
+        let Some(model) = self.tag_target() else {
+            return;
+        };
+        let tags = parse_model_tags(self.tags.text());
+        if let Err(error) = services.set_model_tags(&model, &tags) {
+            self.errors = vec![format!("Could not save tags: {error}")];
+        }
+    }
+
+    /// Every row in the model list: built-ins, downloaded custom models, Custom.
+    fn model_rows(&self, services: &dyn Services) -> Vec<ModelSelection> {
+        let mut rows: Vec<ModelSelection> = (0..MODEL_REPOSITORIES.len())
+            .map(ModelSelection::BuiltIn)
+            .collect();
+        rows.extend(
+            services
+                .downloaded_custom_models()
+                .into_iter()
+                .map(ModelSelection::Downloaded),
+        );
+        rows.push(ModelSelection::Custom);
+        rows
+    }
+
+    fn selected_model_index(&self, rows: &[ModelSelection]) -> usize {
+        rows.iter()
+            .position(|row| *row == self.model)
+            .unwrap_or(rows.len().saturating_sub(1))
     }
 
     pub fn device_choice(&self) -> DeviceChoice {
@@ -138,6 +206,9 @@ impl SetupState {
         let mut fields = vec![Field::File, Field::Model];
         if self.is_custom() {
             fields.push(Field::Custom);
+            fields.push(Field::Tags);
+        } else if self.is_downloaded() {
+            fields.push(Field::Tags);
         }
         fields.extend([Field::Language, Field::Device, Field::Advanced]);
         if self.advanced_open {
@@ -151,6 +222,12 @@ impl SetupState {
         let fields = self.fields();
         let at = fields.iter().position(|f| *f == self.focus).unwrap_or(0);
         self.focus = fields[cycle(at, fields.len(), forward)];
+    }
+
+    fn sync_focus_tags(&mut self, services: &dyn Services) {
+        if self.focus == Field::Tags {
+            self.load_tags(services);
+        }
     }
 
     fn device_rows(&self, services: &dyn Services) -> Vec<DeviceRow> {
@@ -209,9 +286,10 @@ impl SetupState {
     pub fn build_config(&self, services: &dyn Services) -> Result<JobConfig, Vec<String>> {
         let mut problems = Vec::new();
         let mut config = JobConfig::new(normalize_path(self.file.text()));
-        config.model = match MODEL_REPOSITORIES.get(self.model) {
-            Some((name, _)) => name.to_string(),
-            None => self.custom.text().trim().to_string(),
+        config.model = match &self.model {
+            ModelSelection::BuiltIn(index) => MODEL_REPOSITORIES[*index].0.to_string(),
+            ModelSelection::Downloaded(repository) => repository.clone(),
+            ModelSelection::Custom => self.custom.text().trim().to_string(),
         };
         config.language = self
             .language
@@ -282,11 +360,18 @@ impl SetupState {
         self.errors.clear();
     }
 
-    pub fn handle_paste(&mut self, text: &str) {
+    pub fn handle_paste(&mut self, text: &str, services: &dyn Services) {
         match self.focus {
             Field::File => self.file.insert(text),
             Field::Chunk => self.chunk.insert(text),
-            Field::Custom => self.custom.insert(text),
+            Field::Custom => {
+                self.custom.insert(text);
+                self.load_tags(services);
+            }
+            Field::Tags => {
+                self.tags.insert(text);
+                self.persist_tags(services);
+            }
             _ => {}
         }
     }
@@ -297,8 +382,8 @@ impl SetupState {
             KeyCode::Char('q' | 'c') if control => return SetupAction::Quit,
             KeyCode::Char('o') if control => return SetupAction::Browse,
             KeyCode::Char('s') if control => return self.start(services),
-            KeyCode::Tab | KeyCode::Down => return self.focus_and_none(true),
-            KeyCode::BackTab | KeyCode::Up => return self.focus_and_none(false),
+            KeyCode::Tab | KeyCode::Down => return self.focus_and_none(true, services),
+            KeyCode::BackTab | KeyCode::Up => return self.focus_and_none(false, services),
             _ => {}
         }
 
@@ -306,6 +391,7 @@ impl SetupState {
             Field::File => {
                 if key.code == KeyCode::Enter {
                     self.move_focus(true);
+                    self.sync_focus_tags(services);
                 } else {
                     self.file.handle_key(key);
                 }
@@ -313,6 +399,7 @@ impl SetupState {
             Field::Chunk => {
                 if key.code == KeyCode::Enter {
                     self.move_focus(true);
+                    self.sync_focus_tags(services);
                 } else {
                     self.chunk.handle_key(key);
                 }
@@ -320,8 +407,16 @@ impl SetupState {
             Field::Custom => {
                 if key.code == KeyCode::Enter {
                     self.move_focus(true);
-                } else {
-                    self.custom.handle_key(key);
+                    self.sync_focus_tags(services);
+                } else if self.custom.handle_key(key) {
+                    self.load_tags(services);
+                }
+            }
+            Field::Tags => {
+                if key.code == KeyCode::Enter {
+                    self.move_focus(true);
+                } else if self.tags.handle_key(key) {
+                    self.persist_tags(services);
                 }
             }
             Field::Model if key.code == KeyCode::Enter => return SetupAction::Pick(Choice::Model),
@@ -345,8 +440,9 @@ impl SetupState {
         SetupAction::None
     }
 
-    fn focus_and_none(&mut self, forward: bool) -> SetupAction {
+    fn focus_and_none(&mut self, forward: bool, services: &dyn Services) -> SetupAction {
         self.move_focus(forward);
+        self.sync_focus_tags(services);
         SetupAction::None
     }
 
@@ -356,12 +452,18 @@ impl SetupState {
             KeyCode::Left => false,
             KeyCode::Enter => {
                 self.move_focus(true);
+                self.sync_focus_tags(services);
                 return;
             }
             _ => return,
         };
         match self.focus {
-            Field::Model => self.model = cycle(self.model, MODEL_REPOSITORIES.len() + 1, forward),
+            Field::Model => {
+                let rows = self.model_rows(services);
+                let next = cycle(self.selected_model_index(&rows), rows.len(), forward);
+                self.model = rows[next].clone();
+                self.load_tags(services);
+            }
             Field::Language => self.language = cycle(self.language, LANGUAGES.len() + 1, forward),
             Field::Device => self.change_device(services, forward),
             Field::Compute => {
@@ -375,9 +477,10 @@ impl SetupState {
     // ----- mouse -----
 
     /// Give a clicked field focus.
-    pub fn focus_on(&mut self, field: Field) {
+    pub fn focus_on(&mut self, field: Field, services: &dyn Services) {
         if self.fields().contains(&field) {
             self.focus = field;
+            self.sync_focus_tags(services);
         }
     }
 
@@ -476,34 +579,65 @@ impl SetupState {
         format!("{} ({state})", capitalize(name))
     }
 
-    fn model_text(&self, services: &dyn Services) -> String {
-        match MODEL_REPOSITORIES.get(self.model) {
-            Some((name, _)) => Self::model_label(name, services),
-            None => CUSTOM_LABEL.to_string(),
+    fn model_row_label(row: &ModelSelection, services: &dyn Services) -> String {
+        match row {
+            ModelSelection::BuiltIn(index) => {
+                Self::model_label(MODEL_REPOSITORIES[*index].0, services)
+            }
+            ModelSelection::Downloaded(repository) => {
+                let mut label = format!("{repository} (downloaded)");
+                let tags = services.model_tags(repository);
+                if !tags.is_empty() {
+                    label.push_str(&format!(" [{}]", tags.join(", ")));
+                }
+                label
+            }
+            ModelSelection::Custom => CUSTOM_LABEL.to_string(),
         }
     }
 
-    /// The title, rows and current row of the full list for a choice.
+    fn model_text(&self, services: &dyn Services) -> String {
+        Self::model_row_label(&self.model, services)
+    }
+
+    /// The title, rows and current item of the full list for a choice.
     pub fn choices(
         &self,
         kind: Choice,
         services: &dyn Services,
-    ) -> Option<(&'static str, Vec<String>, usize)> {
+    ) -> Option<(&'static str, Vec<ChoiceRow>, usize)> {
         match kind {
             Choice::Model => {
-                let mut rows: Vec<String> = MODEL_REPOSITORIES
-                    .iter()
-                    .map(|(name, _)| Self::model_label(name, services))
-                    .collect();
-                rows.push(CUSTOM_LABEL.to_string());
-                Some(("Model", rows, self.model))
+                let model_rows = self.model_rows(services);
+                let selected = self.selected_model_index(&model_rows);
+                let mut rows = vec![ChoiceRow::heading("Built-in")];
+                let mut in_downloaded = false;
+                for row in &model_rows {
+                    match row {
+                        ModelSelection::BuiltIn(_) => {
+                            rows.push(ChoiceRow::item(Self::model_row_label(row, services)));
+                        }
+                        ModelSelection::Downloaded(_) => {
+                            if !in_downloaded {
+                                rows.push(ChoiceRow::heading("Downloaded custom"));
+                                in_downloaded = true;
+                            }
+                            rows.push(ChoiceRow::item(Self::model_row_label(row, services)));
+                        }
+                        ModelSelection::Custom => {
+                            rows.push(ChoiceRow::heading("Custom"));
+                            rows.push(ChoiceRow::item(CUSTOM_LABEL));
+                        }
+                    }
+                }
+                Some(("Model", rows, selected))
             }
             Choice::Language => {
-                let mut rows = vec!["Auto-detect".to_string()];
+                let mut rows = vec![ChoiceRow::item("Auto-detect")];
                 rows.extend(
                     LANGUAGES
                         .iter()
-                        .map(|(code, name)| format!("{name} ({code})")),
+                        .map(|(code, name)| ChoiceRow::item(format!("{name} ({code})"))),
                 );
                 Some(("Language", rows, self.language))
             }
@@ -512,13 +646,16 @@ impl SetupState {
     }
 
     /// Apply a row picked from the full list.
-    pub fn set_choice(&mut self, kind: Choice, index: usize) {
+    pub fn set_choice(&mut self, kind: Choice, index: usize, services: &dyn Services) {
         match kind {
             Choice::Model => {
-                self.model = index;
+                if let Some(row) = self.model_rows(services).get(index) {
+                    self.model = row.clone();
+                }
                 if self.is_custom() {
                     self.focus = Field::Custom;
                 }
+                self.load_tags(services);
             }
             Choice::Language => self.language = index,
             Choice::Theme => {}
@@ -588,6 +725,18 @@ impl SetupState {
         }
     }
 
+    fn render_tags_field(&self, frame: &mut Frame, area: Rect) {
+        self.render_text_field(
+            frame,
+            area,
+            Field::Tags,
+            "Model tags (comma-separated)",
+            &self.tags,
+            "",
+            "e.g. English, offline",
+        );
+    }
+
     pub fn render(&self, frame: &mut Frame, area: Rect, services: &dyn Services) {
         let width = area.width.min(90);
         let area = Rect::new(
@@ -602,12 +751,18 @@ impl SetupState {
         } else {
             self.errors.len() as u16 + 2
         };
-        let custom_height = if self.is_custom() { 3 } else { 0 };
+        let extra_height = if self.is_custom() {
+            6
+        } else if self.is_downloaded() {
+            3
+        } else {
+            0
+        };
         let [
             header,
             file,
             pickers,
-            custom,
+            extra,
             device,
             advanced,
             start,
@@ -617,7 +772,7 @@ impl SetupState {
             Constraint::Length(if area.height >= TALL { 5 } else { 3 }),
             Constraint::Length(3),
             Constraint::Length(3),
-            Constraint::Length(custom_height),
+            Constraint::Length(extra_height),
             Constraint::Length(5),
             Constraint::Length(advanced_height),
             Constraint::Length(3),
@@ -653,15 +808,20 @@ impl SetupState {
         }
 
         if self.is_custom() {
+            let [custom_area, tags_area] =
+                Layout::vertical([Constraint::Length(3), Constraint::Length(3)]).areas(extra);
             self.render_text_field(
                 frame,
-                custom,
+                custom_area,
                 Field::Custom,
                 "Hugging Face repository (Whisper model)",
                 &self.custom,
                 "",
                 "owner/name, e.g. Systran/faster-whisper-small",
             );
+            self.render_tags_field(frame, tags_area);
+        } else if self.is_downloaded() {
+            self.render_tags_field(frame, extra);
         }
         self.render_devices(frame, device, services);
         self.render_advanced(frame, advanced, services);

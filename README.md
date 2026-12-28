@@ -224,6 +224,8 @@ whispry gpu              # NVIDIA GPU status (CUDA edition)
 whispry gpu --install    # download the cuBLAS library (~550 MB)
 whispry ffmpeg           # check for FFmpeg, or show how to install it
 whispry download medium  # pre-download a model for offline use
+whispry models           # built-in models and downloaded custom models, with tags
+whispry tag someone/faster-whisper-persian Persian fast  # set tags (omit tags to clear)
 whispry transcribe talk.mp3 --model large-v3-turbo
 whispry transcribe talk.mp3 --model someone/faster-whisper-persian
 ```
@@ -251,6 +253,12 @@ Each model is downloaded from Hugging Face on first use and cached in:
 
 Set `WHISPRY_MODEL_DIR` to use another folder. After a model is cached,
 transcription works offline.
+
+Downloaded custom models are listed separately in the model picker and by
+`whispry models`. You can give them your own tags (for example `Persian` or
+`fast`) in the TUI or with `whispry tag owner/repo Persian fast`; tags are
+shown next to the model. They are stored per model in a `.whispry-tags` file
+inside its model folder and are kept when the model is downloaded or converted.
 
 ### Other Whisper models on Hugging Face
 
