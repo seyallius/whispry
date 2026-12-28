@@ -201,6 +201,7 @@ model, language, and device, then press **Start**.
 | `←` / `→` | Change a choice |
 | `Ctrl+O` | Browse for a file |
 | `Ctrl+S` | Start transcribing |
+| `Ctrl+Enter` | Start transcribing from any field (in terminals that distinguish it from `Enter`; `Ctrl+S` always works) |
 | `?` or `F1` | Show every key and mouse action (`?` types normally in a text field; use `F1` there) |
 | `Ctrl+T` | Next theme (12 to choose from, light and dark); your choice is remembered |
 | `Esc` | Cancel a running job (text so far is kept) |

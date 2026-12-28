@@ -27,7 +27,8 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("← →, Space", "Change a choice"),
             ("Enter on Model / Language", "Open the full list"),
             ("Ctrl+O", "Browse for a file"),
-            ("Ctrl+S, Enter on Start", "Start transcribing"),
+            ("Ctrl+S / Ctrl+Enter", "Start transcribing from any field"),
+            ("Enter on Start", "Start transcribing"),
         ],
     ),
     (
