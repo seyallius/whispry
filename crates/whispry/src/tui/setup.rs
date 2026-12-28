@@ -11,6 +11,7 @@ use ratatui::widgets::{Block, Paragraph};
 use whispry_core::config::{
     DEFAULT_CHUNK_MINUTES, DEFAULT_MODEL, DeviceChoice, JobConfig, LANGUAGES, MODEL_REPOSITORIES,
 };
+use whispry_core::models::parse_model_tags;
 
 use super::choice::{Choice, ChoiceRow};
 use super::input::TextInput;
@@ -33,6 +34,8 @@ pub enum Field {
     Model,
     /// The repository typed in when the model is "Custom".
     Custom,
+    /// The user's tags for a downloaded custom model.
+    Tags,
     Language,
     Device,
     Advanced,
@@ -68,6 +71,7 @@ pub struct SetupState {
     pub file: TextInput,
     model: ModelSelection,
     pub custom: TextInput,
+    tags: TextInput,
     /// 0 is auto-detect; the rest follow `LANGUAGES`.
     pub language: usize,
     pub device: usize,
@@ -124,6 +128,7 @@ impl SetupState {
                     .unwrap_or(0),
             ),
             custom: TextInput::new(""),
+            tags: TextInput::new(""),
             language: 0,
             device: 0,
             compute: 0,
@@ -136,6 +141,28 @@ impl SetupState {
 
     fn is_custom(&self) -> bool {
         self.model == ModelSelection::Custom
+    }
+
+    fn is_downloaded(&self) -> bool {
+        matches!(self.model, ModelSelection::Downloaded(_))
+    }
+
+    fn load_tags(&mut self, services: &dyn Services) {
+        let text = match &self.model {
+            ModelSelection::Downloaded(repository) => services.model_tags(repository).join(", "),
+            _ => String::new(),
+        };
+        self.tags.set(&text);
+    }
+
+    fn persist_tags(&mut self, services: &dyn Services) {
+        let ModelSelection::Downloaded(repository) = &self.model else {
+            return;
+        };
+        let tags = parse_model_tags(self.tags.text());
+        if let Err(error) = services.set_model_tags(repository, &tags) {
+            self.errors = vec![format!("Could not save tags: {error}")];
+        }
     }
 
     /// Every row in the model list: built-ins, downloaded custom models, Custom.
@@ -167,6 +194,8 @@ impl SetupState {
         let mut fields = vec![Field::File, Field::Model];
         if self.is_custom() {
             fields.push(Field::Custom);
+        } else if self.is_downloaded() {
+            fields.push(Field::Tags);
         }
         fields.extend([Field::Language, Field::Device, Field::Advanced]);
         if self.advanced_open {
@@ -312,11 +341,15 @@ impl SetupState {
         self.errors.clear();
     }
 
-    pub fn handle_paste(&mut self, text: &str) {
+    pub fn handle_paste(&mut self, text: &str, services: &dyn Services) {
         match self.focus {
             Field::File => self.file.insert(text),
             Field::Chunk => self.chunk.insert(text),
             Field::Custom => self.custom.insert(text),
+            Field::Tags => {
+                self.tags.insert(text);
+                self.persist_tags(services);
+            }
             _ => {}
         }
     }
@@ -352,6 +385,13 @@ impl SetupState {
                     self.move_focus(true);
                 } else {
                     self.custom.handle_key(key);
+                }
+            }
+            Field::Tags => {
+                if key.code == KeyCode::Enter {
+                    self.move_focus(true);
+                } else if self.tags.handle_key(key) {
+                    self.persist_tags(services);
                 }
             }
             Field::Model if key.code == KeyCode::Enter => return SetupAction::Pick(Choice::Model),
@@ -395,6 +435,7 @@ impl SetupState {
                 let rows = self.model_rows(services);
                 let next = cycle(self.selected_model_index(&rows), rows.len(), forward);
                 self.model = rows[next].clone();
+                self.load_tags(services);
             }
             Field::Language => self.language = cycle(self.language, LANGUAGES.len() + 1, forward),
             Field::Device => self.change_device(services, forward),
@@ -515,7 +556,14 @@ impl SetupState {
             ModelSelection::BuiltIn(index) => {
                 Self::model_label(MODEL_REPOSITORIES[*index].0, services)
             }
-            ModelSelection::Downloaded(repository) => format!("{repository} (downloaded)"),
+            ModelSelection::Downloaded(repository) => {
+                let mut label = format!("{repository} (downloaded)");
+                let tags = services.model_tags(repository);
+                if !tags.is_empty() {
+                    label.push_str(&format!(" [{}]", tags.join(", ")));
+                }
+                label
+            }
             ModelSelection::Custom => CUSTOM_LABEL.to_string(),
         }
     }
@@ -579,6 +627,7 @@ impl SetupState {
                 if self.is_custom() {
                     self.focus = Field::Custom;
                 }
+                self.load_tags(services);
             }
             Choice::Language => self.language = index,
             Choice::Theme => {}
@@ -662,12 +711,16 @@ impl SetupState {
         } else {
             self.errors.len() as u16 + 2
         };
-        let custom_height = if self.is_custom() { 3 } else { 0 };
+        let extra_height = if self.is_custom() || self.is_downloaded() {
+            3
+        } else {
+            0
+        };
         let [
             header,
             file,
             pickers,
-            custom,
+            extra,
             device,
             advanced,
             start,
@@ -677,7 +730,7 @@ impl SetupState {
             Constraint::Length(if area.height >= TALL { 5 } else { 3 }),
             Constraint::Length(3),
             Constraint::Length(3),
-            Constraint::Length(custom_height),
+            Constraint::Length(extra_height),
             Constraint::Length(5),
             Constraint::Length(advanced_height),
             Constraint::Length(3),
@@ -715,12 +768,22 @@ impl SetupState {
         if self.is_custom() {
             self.render_text_field(
                 frame,
-                custom,
+                extra,
                 Field::Custom,
                 "Hugging Face repository (Whisper model)",
                 &self.custom,
                 "",
                 "owner/name, e.g. Systran/faster-whisper-small",
+            );
+        } else if self.is_downloaded() {
+            self.render_text_field(
+                frame,
+                extra,
+                Field::Tags,
+                "Model tags (comma-separated)",
+                &self.tags,
+                "",
+                "e.g. Persian, offline",
             );
         }
         self.render_devices(frame, device, services);

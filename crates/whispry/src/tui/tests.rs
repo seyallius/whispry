@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
@@ -22,6 +23,7 @@ struct FakeServices {
     system: SystemInfo,
     downloaded: Vec<&'static str>,
     custom_downloaded: Vec<&'static str>,
+    tags: RefCell<HashMap<String, Vec<String>>>,
 }
 
 impl FakeServices {
@@ -35,6 +37,7 @@ impl FakeServices {
             },
             downloaded: vec!["small"],
             custom_downloaded: Vec::new(),
+            tags: RefCell::new(HashMap::new()),
         }
     }
 }
@@ -51,6 +54,19 @@ impl Services for FakeServices {
             .iter()
             .map(|model| (*model).to_string())
             .collect()
+    }
+    fn model_tags(&self, model: &str) -> Vec<String> {
+        self.tags.borrow().get(model).cloned().unwrap_or_default()
+    }
+    fn set_model_tags(&self, model: &str, tags: &[String]) -> Result<(), String> {
+        if tags.is_empty() {
+            self.tags.borrow_mut().remove(model);
+        } else {
+            self.tags
+                .borrow_mut()
+                .insert(model.to_string(), tags.to_vec());
+        }
+        Ok(())
     }
     fn validate(&self, config: &JobConfig) -> Vec<String> {
         validate_config(config)
@@ -295,6 +311,30 @@ fn downloaded_custom_models_are_listed_and_can_be_chosen() {
     assert_eq!(
         last_started().model,
         "Abol0pati/whisper-large-v3-turbo-persian-ct2"
+    );
+}
+
+#[test]
+fn downloaded_models_can_be_tagged_by_hand() {
+    let mut services = FakeServices::new(0);
+    services.custom_downloaded = vec!["Abol0pati/whisper-large-v3-turbo-persian-ct2"];
+    let (mut app, _dir, _) = app_with_file(services);
+    screen(&app, 100, 34);
+    click(&mut app, Hit::Setup(super::setup::Field::Model));
+    screen(&app, 100, 34);
+    click(&mut app, Hit::Choice(6));
+    let setup = screen(&app, 100, 38);
+    assert!(setup.contains("Model tags"), "{setup}");
+
+    click(&mut app, Hit::Setup(super::setup::Field::Tags));
+    type_text(&mut app, "Persian, fast");
+    assert!(screen(&app, 100, 38).contains("Persian, fast"));
+
+    click(&mut app, Hit::Setup(super::setup::Field::Model));
+    let list = screen(&app, 100, 38);
+    assert!(
+        list.contains("Abol0pati/whisper-large-v3-turbo-persian-ct2 (downloaded) [Persian, fast]"),
+        "{list}"
     );
 }
 

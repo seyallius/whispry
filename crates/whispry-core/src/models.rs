@@ -186,6 +186,43 @@ fn model_from_folder(folder: &str) -> Option<String> {
     Some(model)
 }
 
+/// File inside a model folder where the user's own tags are stored.
+const MODEL_TAGS_FILE: &str = ".whispry-tags";
+
+/// Parse comma- or newline-separated model tags, dropping blanks and duplicates.
+pub fn parse_model_tags(text: &str) -> Vec<String> {
+    let mut tags = Vec::new();
+    for tag in text.split([',', '\n', '\r']) {
+        let tag = tag.trim();
+        if !tag.is_empty() && !tags.iter().any(|existing| existing == tag) {
+            tags.push(tag.to_string());
+        }
+    }
+    tags
+}
+
+/// The tags saved for a model folder, if any.
+pub fn read_model_tags(model_dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(model_dir.join(MODEL_TAGS_FILE))
+        .map(|text| parse_model_tags(&text))
+        .unwrap_or_default()
+}
+
+/// Save the user's tags for a model folder. No file is kept when there are none.
+pub fn write_model_tags(model_dir: &Path, tags: &[String]) -> std::io::Result<()> {
+    let path = model_dir.join(MODEL_TAGS_FILE);
+    if tags.is_empty() {
+        return match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        };
+    }
+    let mut text = tags.join("\n");
+    text.push('\n');
+    std::fs::write(path, text)
+}
+
 /// Complete custom models already in the cache, as `owner/repo` names, sorted.
 pub fn downloaded_custom_models(directory: Option<&Path>) -> Vec<String> {
     let mut models = BTreeSet::new();
@@ -750,6 +787,19 @@ mod tests {
                 "other/model_v2--int8".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn saves_and_reads_manual_model_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_model_tags(dir.path()).is_empty());
+        let tags = parse_model_tags(" Persian, fast, Persian , ,\n offline ");
+        assert_eq!(tags, vec!["Persian", "fast", "offline"]);
+        write_model_tags(dir.path(), &tags).unwrap();
+        assert_eq!(read_model_tags(dir.path()), tags);
+        write_model_tags(dir.path(), &[]).unwrap();
+        assert!(read_model_tags(dir.path()).is_empty());
+        assert!(!dir.path().join(MODEL_TAGS_FILE).exists());
     }
 
     #[test]
