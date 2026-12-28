@@ -339,6 +339,35 @@ fn downloaded_models_can_be_tagged_by_hand() {
 }
 
 #[test]
+fn new_custom_models_can_be_tagged_before_download() {
+    let (mut app, _dir, _) = app_with_file(FakeServices::new(0));
+    screen(&app, 100, 34);
+    click(&mut app, Hit::Setup(super::setup::Field::Model));
+    screen(&app, 100, 34);
+    click(&mut app, Hit::Choice(6));
+    let setup = screen(&app, 100, 40);
+    assert!(
+        setup.contains("Hugging Face repository") && setup.contains("Model tags"),
+        "{setup}"
+    );
+
+    click(&mut app, Hit::Setup(super::setup::Field::Custom));
+    type_text(&mut app, "me/my-model");
+    click(&mut app, Hit::Setup(super::setup::Field::Tags));
+    type_text(&mut app, "Persian, fast");
+    assert!(screen(&app, 100, 40).contains("Persian, fast"));
+
+    click(&mut app, Hit::Setup(super::setup::Field::Model));
+    screen(&app, 100, 40);
+    click(&mut app, Hit::Choice(6));
+    let setup = screen(&app, 100, 40);
+    assert!(
+        setup.contains("me/my-model") && setup.contains("Persian, fast"),
+        "{setup}"
+    );
+}
+
+#[test]
 fn the_unavailable_gpu_cannot_be_selected() {
     let (mut app, _dir, _) = app_with_file(FakeServices::new(0));
     for _ in 0..3 {

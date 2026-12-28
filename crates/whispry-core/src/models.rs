@@ -223,6 +223,46 @@ pub fn write_model_tags(model_dir: &Path, tags: &[String]) -> std::io::Result<()
     std::fs::write(path, text)
 }
 
+fn model_destination(model: &str, directory: Option<&Path>) -> PathBuf {
+    directory
+        .map_or_else(default_model_directory, Path::to_path_buf)
+        .join(model_folder(model))
+}
+
+fn model_tags_directory(model: &str, directory: Option<&Path>) -> Option<PathBuf> {
+    model_repository(model)?;
+    Some(find_cached_model(model, directory).unwrap_or_else(|| model_destination(model, directory)))
+}
+
+/// The tags saved for a model, whether or not it has been downloaded yet.
+pub fn load_model_tags(model: &str, directory: Option<&Path>) -> Vec<String> {
+    model_tags_directory(model, directory)
+        .map(|target| read_model_tags(&target))
+        .unwrap_or_default()
+}
+
+/// Save tags for a model, even before it has been downloaded.
+///
+/// For a cached model the tags go in its cache folder. For a custom repository
+/// that is not downloaded yet, its future folder is created so the tags remain
+/// once the download finishes.
+pub fn save_model_tags(
+    model: &str,
+    directory: Option<&Path>,
+    tags: &[String],
+) -> std::io::Result<()> {
+    let target = model_tags_directory(model, directory).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("Unknown model: {model}"),
+        )
+    })?;
+    if !tags.is_empty() {
+        std::fs::create_dir_all(&target)?;
+    }
+    write_model_tags(&target, tags)
+}
+
 /// Complete custom models already in the cache, as `owner/repo` names, sorted.
 pub fn downloaded_custom_models(directory: Option<&Path>) -> Vec<String> {
     let mut models = BTreeSet::new();
@@ -512,6 +552,7 @@ fn convert_model(
     output.push(".converting");
     let output = PathBuf::from(output);
     let _ = std::fs::remove_dir_all(&output);
+    let tags = std::fs::read(destination.join(MODEL_TAGS_FILE)).ok();
 
     on_event(Event::Log(format!(
         "{repository} is not CTranslate2 yet. Converting it now: this downloads the original \
@@ -519,6 +560,9 @@ fn convert_model(
     )));
     let result = run_converters(repository, &output, copy, converters, cancel).and_then(|()| {
         write_preprocessor_config(&output, mels)?;
+        if let Some(tags) = tags {
+            std::fs::write(output.join(MODEL_TAGS_FILE), tags)?;
+        }
         let _ = std::fs::remove_dir_all(destination);
         Ok(std::fs::rename(&output, destination)?)
     });
@@ -650,9 +694,7 @@ fn ensure_model_from(
         return Ok(cached);
     }
 
-    let destination = directory
-        .map_or_else(default_model_directory, Path::to_path_buf)
-        .join(model_folder(model));
+    let destination = model_destination(model, directory);
     on_event(Event::Log(format!(
         "Downloading model {model} to {}",
         destination.display()
@@ -800,6 +842,24 @@ mod tests {
         write_model_tags(dir.path(), &[]).unwrap();
         assert!(read_model_tags(dir.path()).is_empty());
         assert!(!dir.path().join(MODEL_TAGS_FILE).exists());
+    }
+
+    #[test]
+    fn keeps_tags_for_a_custom_model_until_it_is_downloaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let tags = vec!["Persian".to_string(), "fast".to_string()];
+        save_model_tags("me/whisper-fa", Some(dir.path()), &tags).unwrap();
+        assert!(downloaded_custom_models(Some(dir.path())).is_empty());
+        let model_dir = dir.path().join("me--whisper-fa");
+        assert_eq!(read_model_tags(&model_dir), tags);
+        assert_eq!(load_model_tags("me/whisper-fa", Some(dir.path())), tags);
+        assert!(load_model_tags("bad model", Some(dir.path())).is_empty());
+        fake_model(dir.path(), "me--whisper-fa");
+        assert_eq!(
+            downloaded_custom_models(Some(dir.path())),
+            vec!["me/whisper-fa"]
+        );
+        assert_eq!(read_model_tags(&model_dir), tags);
     }
 
     #[test]

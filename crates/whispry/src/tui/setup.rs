@@ -10,6 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 use whispry_core::config::{
     DEFAULT_CHUNK_MINUTES, DEFAULT_MODEL, DeviceChoice, JobConfig, LANGUAGES, MODEL_REPOSITORIES,
+    model_repository,
 };
 use whispry_core::models::parse_model_tags;
 
@@ -34,7 +35,7 @@ pub enum Field {
     Model,
     /// The repository typed in when the model is "Custom".
     Custom,
-    /// The user's tags for a downloaded custom model.
+    /// The user's tags for a downloaded or custom model.
     Tags,
     Language,
     Device,
@@ -147,20 +148,31 @@ impl SetupState {
         matches!(self.model, ModelSelection::Downloaded(_))
     }
 
+    fn tag_target(&self) -> Option<String> {
+        match &self.model {
+            ModelSelection::Downloaded(repository) => Some(repository.clone()),
+            ModelSelection::Custom => {
+                let model = self.custom.text().trim();
+                model_repository(model).map(str::to_string)
+            }
+            ModelSelection::BuiltIn(_) => None,
+        }
+    }
+
     fn load_tags(&mut self, services: &dyn Services) {
-        let text = match &self.model {
-            ModelSelection::Downloaded(repository) => services.model_tags(repository).join(", "),
-            _ => String::new(),
-        };
+        let text = self
+            .tag_target()
+            .map(|model| services.model_tags(&model).join(", "))
+            .unwrap_or_default();
         self.tags.set(&text);
     }
 
     fn persist_tags(&mut self, services: &dyn Services) {
-        let ModelSelection::Downloaded(repository) = &self.model else {
+        let Some(model) = self.tag_target() else {
             return;
         };
         let tags = parse_model_tags(self.tags.text());
-        if let Err(error) = services.set_model_tags(repository, &tags) {
+        if let Err(error) = services.set_model_tags(&model, &tags) {
             self.errors = vec![format!("Could not save tags: {error}")];
         }
     }
@@ -194,6 +206,7 @@ impl SetupState {
         let mut fields = vec![Field::File, Field::Model];
         if self.is_custom() {
             fields.push(Field::Custom);
+            fields.push(Field::Tags);
         } else if self.is_downloaded() {
             fields.push(Field::Tags);
         }
@@ -209,6 +222,12 @@ impl SetupState {
         let fields = self.fields();
         let at = fields.iter().position(|f| *f == self.focus).unwrap_or(0);
         self.focus = fields[cycle(at, fields.len(), forward)];
+    }
+
+    fn sync_focus_tags(&mut self, services: &dyn Services) {
+        if self.focus == Field::Tags {
+            self.load_tags(services);
+        }
     }
 
     fn device_rows(&self, services: &dyn Services) -> Vec<DeviceRow> {
@@ -345,7 +364,10 @@ impl SetupState {
         match self.focus {
             Field::File => self.file.insert(text),
             Field::Chunk => self.chunk.insert(text),
-            Field::Custom => self.custom.insert(text),
+            Field::Custom => {
+                self.custom.insert(text);
+                self.load_tags(services);
+            }
             Field::Tags => {
                 self.tags.insert(text);
                 self.persist_tags(services);
@@ -360,8 +382,8 @@ impl SetupState {
             KeyCode::Char('q' | 'c') if control => return SetupAction::Quit,
             KeyCode::Char('o') if control => return SetupAction::Browse,
             KeyCode::Char('s') if control => return self.start(services),
-            KeyCode::Tab | KeyCode::Down => return self.focus_and_none(true),
-            KeyCode::BackTab | KeyCode::Up => return self.focus_and_none(false),
+            KeyCode::Tab | KeyCode::Down => return self.focus_and_none(true, services),
+            KeyCode::BackTab | KeyCode::Up => return self.focus_and_none(false, services),
             _ => {}
         }
 
@@ -369,6 +391,7 @@ impl SetupState {
             Field::File => {
                 if key.code == KeyCode::Enter {
                     self.move_focus(true);
+                    self.sync_focus_tags(services);
                 } else {
                     self.file.handle_key(key);
                 }
@@ -376,6 +399,7 @@ impl SetupState {
             Field::Chunk => {
                 if key.code == KeyCode::Enter {
                     self.move_focus(true);
+                    self.sync_focus_tags(services);
                 } else {
                     self.chunk.handle_key(key);
                 }
@@ -383,8 +407,9 @@ impl SetupState {
             Field::Custom => {
                 if key.code == KeyCode::Enter {
                     self.move_focus(true);
-                } else {
-                    self.custom.handle_key(key);
+                    self.sync_focus_tags(services);
+                } else if self.custom.handle_key(key) {
+                    self.load_tags(services);
                 }
             }
             Field::Tags => {
@@ -415,8 +440,9 @@ impl SetupState {
         SetupAction::None
     }
 
-    fn focus_and_none(&mut self, forward: bool) -> SetupAction {
+    fn focus_and_none(&mut self, forward: bool, services: &dyn Services) -> SetupAction {
         self.move_focus(forward);
+        self.sync_focus_tags(services);
         SetupAction::None
     }
 
@@ -426,6 +452,7 @@ impl SetupState {
             KeyCode::Left => false,
             KeyCode::Enter => {
                 self.move_focus(true);
+                self.sync_focus_tags(services);
                 return;
             }
             _ => return,
@@ -450,9 +477,10 @@ impl SetupState {
     // ----- mouse -----
 
     /// Give a clicked field focus.
-    pub fn focus_on(&mut self, field: Field) {
+    pub fn focus_on(&mut self, field: Field, services: &dyn Services) {
         if self.fields().contains(&field) {
             self.focus = field;
+            self.sync_focus_tags(services);
         }
     }
 
@@ -697,6 +725,18 @@ impl SetupState {
         }
     }
 
+    fn render_tags_field(&self, frame: &mut Frame, area: Rect) {
+        self.render_text_field(
+            frame,
+            area,
+            Field::Tags,
+            "Model tags (comma-separated)",
+            &self.tags,
+            "",
+            "e.g. English, offline",
+        );
+    }
+
     pub fn render(&self, frame: &mut Frame, area: Rect, services: &dyn Services) {
         let width = area.width.min(90);
         let area = Rect::new(
@@ -711,7 +751,9 @@ impl SetupState {
         } else {
             self.errors.len() as u16 + 2
         };
-        let extra_height = if self.is_custom() || self.is_downloaded() {
+        let extra_height = if self.is_custom() {
+            6
+        } else if self.is_downloaded() {
             3
         } else {
             0
@@ -766,25 +808,20 @@ impl SetupState {
         }
 
         if self.is_custom() {
+            let [custom_area, tags_area] =
+                Layout::vertical([Constraint::Length(3), Constraint::Length(3)]).areas(extra);
             self.render_text_field(
                 frame,
-                extra,
+                custom_area,
                 Field::Custom,
                 "Hugging Face repository (Whisper model)",
                 &self.custom,
                 "",
                 "owner/name, e.g. Systran/faster-whisper-small",
             );
+            self.render_tags_field(frame, tags_area);
         } else if self.is_downloaded() {
-            self.render_text_field(
-                frame,
-                extra,
-                Field::Tags,
-                "Model tags (comma-separated)",
-                &self.tags,
-                "",
-                "e.g. English, offline",
-            );
+            self.render_tags_field(frame, extra);
         }
         self.render_devices(frame, device, services);
         self.render_advanced(frame, advanced, services);

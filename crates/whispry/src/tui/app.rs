@@ -344,7 +344,7 @@ impl App {
             }
             Hit::Device(index) => self.setup.pick_device(index, self.services.as_ref()),
             Hit::Arrow(field, forward) => {
-                self.setup.focus_on(field);
+                self.setup.focus_on(field, self.services.as_ref());
                 self.on_key(KeyEvent::from(if forward {
                     KeyCode::Right
                 } else {
@@ -352,7 +352,7 @@ impl App {
                 }));
             }
             Hit::Setup(field) => {
-                self.setup.focus_on(field);
+                self.setup.focus_on(field, self.services.as_ref());
                 match field {
                     Field::Model => self.open_choice(Choice::Model),
                     Field::Language => self.open_choice(Choice::Language),
