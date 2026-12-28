@@ -12,7 +12,10 @@ use whispry_core::config::{
     model_repository, validate_config,
 };
 use whispry_core::ffmpeg::{find_ffmpeg, install_instructions};
-use whispry_core::models::ensure_model;
+use whispry_core::models::{
+    downloaded_custom_models, ensure_model, find_cached_model, load_model_tags, parse_model_tags,
+    save_model_tags,
+};
 use whispry_core::platform::Os;
 use whispry_core::transcriber::{JobEnvironment, JobError, run_job};
 
@@ -52,6 +55,15 @@ pub enum Command {
         #[arg(value_parser = parse_model)]
         model: String,
     },
+    /// List built-in models and downloaded Hugging Face models
+    Models,
+    /// Set the tags of a Hugging Face model (omit tags to clear them)
+    Tag {
+        #[arg(value_parser = parse_custom_model)]
+        model: String,
+        /// Tags to save, separated by commas or spaces
+        tags: Vec<String>,
+    },
 }
 
 #[derive(clap::Args)]
@@ -89,6 +101,15 @@ fn parse_model(model: &str) -> Result<String, String> {
         "unknown model; use {} or a Hugging Face repository (owner/repo)",
         names.join(", ")
     ))
+}
+
+fn parse_custom_model(model: &str) -> Result<String, String> {
+    if MODEL_REPOSITORIES.iter().any(|(name, _)| *name == model) {
+        return Err(format!(
+            "{model} is a built-in model; tags are for Hugging Face repositories (owner/repo)"
+        ));
+    }
+    parse_model(model)
 }
 
 fn language_codes() -> PossibleValuesParser {
@@ -164,6 +185,48 @@ fn check_ffmpeg() -> ExitCode {
             print_ffmpeg_help();
             ExitCode::FAILURE
         }
+    }
+}
+
+fn show_models() -> ExitCode {
+    println!("Built-in");
+    for (name, _) in MODEL_REPOSITORIES {
+        let status = if find_cached_model(name, None).is_some() {
+            "downloaded"
+        } else {
+            "not downloaded"
+        };
+        println!("  {name:<16} {status}");
+    }
+    println!();
+    println!("Downloaded custom");
+    let downloaded = downloaded_custom_models(None);
+    if downloaded.is_empty() {
+        println!("  (none)");
+    }
+    for model in downloaded {
+        let tags = load_model_tags(&model, None);
+        if tags.is_empty() {
+            println!("  {model}");
+        } else {
+            println!("  {model} [{}]", tags.join(", "));
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn tag_model(model: &str, tags: &[String]) -> ExitCode {
+    let tags = parse_model_tags(&tags.join(","));
+    match save_model_tags(model, None, &tags) {
+        Ok(()) if tags.is_empty() => {
+            println!("Cleared tags for {model}");
+            ExitCode::SUCCESS
+        }
+        Ok(()) => {
+            println!("Saved tags for {model}: {}", tags.join(", "));
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(error),
     }
 }
 
@@ -256,5 +319,7 @@ pub fn run(cli: Cli) -> ExitCode {
         }
         Some(Command::Ffmpeg) => check_ffmpeg(),
         Some(Command::Download { model }) => download(&model),
+        Some(Command::Models) => show_models(),
+        Some(Command::Tag { model, tags }) => tag_model(&model, &tags),
     }
 }
