@@ -783,7 +783,7 @@ impl SetupState {
                 "Model tags (comma-separated)",
                 &self.tags,
                 "",
-                "e.g. Persian, offline",
+                "e.g. English, offline",
             );
         }
         self.render_devices(frame, device, services);
