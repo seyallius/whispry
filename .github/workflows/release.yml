@@ -191,10 +191,12 @@ jobs:
             target: linux-x86_64-cuda
             rust_target: x86_64-unknown-linux-gnu
             binary: whispry
+            cuda_root: /usr/local/cuda-12.4
           - os: windows-2022
             target: windows-x86_64-cuda
             rust_target: x86_64-pc-windows-msvc
             binary: whispry.exe
+            cuda_root: 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.4'
     env:
       # GPU architectures to compile for (read by the ct2rs build script).
       # Kept short to bound build time.
@@ -221,10 +223,19 @@ jobs:
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
+      # Installing the toolkit takes several minutes, so cache the installed
+      # files; it only changes with the version and sub-package list.
+      - name: Cache the CUDA toolkit
+        id: cuda_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ matrix.cuda_root }}
+          # Bump v1 when the CUDA version or sub-packages below change.
+          key: cuda-toolkit-${{ matrix.target }}-12.4.1-v1
+
       # Pinned to a release tag; CUDA 12.4.1 is offered for both platforms.
       - name: Install the CUDA toolkit (Linux)
-        id: cuda_linux
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.cuda_cache.outputs.cache-hit != 'true'
         uses: Jimver/cuda-toolkit@v0.2.19
         with:
           cuda: "12.4.1"
@@ -233,8 +244,7 @@ jobs:
           non-cuda-sub-packages: '["libcublas", "libcublas-dev", "libcurand-dev"]'
 
       - name: Install the CUDA toolkit (Windows)
-        id: cuda_windows
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.cuda_cache.outputs.cache-hit != 'true'
         uses: Jimver/cuda-toolkit@v0.2.19
         with:
           cuda: "12.4.1"
@@ -244,17 +254,18 @@ jobs:
       - name: Point the build at the toolkit
         shell: bash
         env:
-          CUDA_ROOT: ${{ steps.cuda_linux.outputs.CUDA_PATH || steps.cuda_windows.outputs.CUDA_PATH }}
+          CUDA_ROOT: ${{ matrix.cuda_root }}
         run: |
-          if [ -z "$CUDA_ROOT" ]; then
-            echo "The CUDA toolkit action did not report an install path" >&2
-            exit 1
-          fi
           # CMake cannot parse backslashes in the path, so use forward slashes.
           CUDA_ROOT="${CUDA_ROOT//\\//}"
+          if [ ! -d "$CUDA_ROOT" ]; then
+            echo "The CUDA toolkit was not found at $CUDA_ROOT" >&2
+            exit 1
+          fi
           # The CTranslate2 build reads CUDA_PATH first, so fix that one too.
           echo "CUDA_PATH=$CUDA_ROOT" >> "$GITHUB_ENV"
           echo "CUDA_TOOLKIT_ROOT_DIR=$CUDA_ROOT" >> "$GITHUB_ENV"
+          echo "$CUDA_ROOT/bin" >> "$GITHUB_PATH"
           echo "CUDA toolkit: $CUDA_ROOT"
 
       - name: Check the build tools
@@ -270,6 +281,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: cuda-${{ matrix.rust_target }}
+          env-vars: CARGO CC CFLAGS CXX CMAKE RUST CUDA_ARCH
 
       - name: Build
         run: cargo build --release --locked --features cuda --target ${{ matrix.rust_target }}
