@@ -181,7 +181,7 @@ impl App {
 
     fn open_choice(&mut self, kind: Choice) {
         self.choice = match kind {
-            Choice::Theme => Some(ChoiceList::new(
+            Choice::Theme => Some(ChoiceList::from_items(
                 kind,
                 "Theme",
                 theme::theme_names(),

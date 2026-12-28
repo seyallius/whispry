@@ -269,12 +269,23 @@ fn downloaded_custom_models_are_listed_and_can_be_chosen() {
     click(&mut app, Hit::Setup(super::setup::Field::Model));
     let list = screen(&app, 100, 34);
     for expected in [
+        "Built-in",
+        "Downloaded custom",
         "Abol0pati/whisper-large-v3-turbo-persian-ct2 (downloaded)",
         "MohammadBeigi/faster-whisper-large-v3-turbo-persian-int8 (downloaded)",
         "Custom (Hugging Face repo)",
     ] {
         assert!(list.contains(expected), "missing {expected:?} in:\n{list}");
     }
+    let built_in = list.find("Small (downloaded)").unwrap();
+    let downloaded_heading = list.find("Downloaded custom").unwrap();
+    let downloaded_model = list
+        .find("Abol0pati/whisper-large-v3-turbo-persian-ct2")
+        .unwrap();
+    assert!(
+        built_in < downloaded_heading && downloaded_heading < downloaded_model,
+        "{list}"
+    );
     // Six built-in models come first, then the downloaded custom ones.
     click(&mut app, Hit::Choice(6));
     let setup = screen(&app, 100, 34);

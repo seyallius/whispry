@@ -12,7 +12,7 @@ use whispry_core::config::{
     DEFAULT_CHUNK_MINUTES, DEFAULT_MODEL, DeviceChoice, JobConfig, LANGUAGES, MODEL_REPOSITORIES,
 };
 
-use super::choice::Choice;
+use super::choice::{Choice, ChoiceRow};
 use super::input::TextInput;
 use super::services::Services;
 use super::theme::{self, Hit};
@@ -524,28 +524,44 @@ impl SetupState {
         Self::model_row_label(&self.model, services)
     }
 
-    /// The title, rows and current row of the full list for a choice.
+    /// The title, rows and current item of the full list for a choice.
     pub fn choices(
         &self,
         kind: Choice,
         services: &dyn Services,
-    ) -> Option<(&'static str, Vec<String>, usize)> {
+    ) -> Option<(&'static str, Vec<ChoiceRow>, usize)> {
         match kind {
             Choice::Model => {
                 let model_rows = self.model_rows(services);
                 let selected = self.selected_model_index(&model_rows);
-                let rows = model_rows
-                    .iter()
-                    .map(|row| Self::model_row_label(row, services))
-                    .collect();
+                let mut rows = vec![ChoiceRow::heading("Built-in")];
+                let mut in_downloaded = false;
+                for row in &model_rows {
+                    match row {
+                        ModelSelection::BuiltIn(_) => {
+                            rows.push(ChoiceRow::item(Self::model_row_label(row, services)));
+                        }
+                        ModelSelection::Downloaded(_) => {
+                            if !in_downloaded {
+                                rows.push(ChoiceRow::heading("Downloaded custom"));
+                                in_downloaded = true;
+                            }
+                            rows.push(ChoiceRow::item(Self::model_row_label(row, services)));
+                        }
+                        ModelSelection::Custom => {
+                            rows.push(ChoiceRow::heading("Custom"));
+                            rows.push(ChoiceRow::item(CUSTOM_LABEL));
+                        }
+                    }
+                }
                 Some(("Model", rows, selected))
             }
             Choice::Language => {
-                let mut rows = vec!["Auto-detect".to_string()];
+                let mut rows = vec![ChoiceRow::item("Auto-detect")];
                 rows.extend(
                     LANGUAGES
                         .iter()
-                        .map(|(code, name)| format!("{name} ({code})")),
+                        .map(|(code, name)| ChoiceRow::item(format!("{name} ({code})"))),
                 );
                 Some(("Language", rows, self.language))
             }
