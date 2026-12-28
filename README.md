@@ -124,8 +124,12 @@ recording. Regenerate them with `scripts/screenshots.py`._
 
 Download the archive for your system from the
 [Releases page](https://github.com/seyallius/whispry/releases), unpack it, and
-run `whispry`. There is nothing else to install. Archives are named
-`whispry-<version>-<system>`:
+run `whispry`. There is nothing else to install. On a machine with Rust and
+CMake, you can also build it from crates.io with `cargo install whispry`, or
+install the prebuilt archive with
+[`cargo binstall whispry`](https://github.com/cargo-bins/cargo-binstall).
+
+Archives are named `whispry-<version>-<system>`:
 
 | Archive | For |
 |---|---|
@@ -313,8 +317,9 @@ Tests that need FFmpeg are skipped when it is missing. Set
 
 To publish a release, push a tag such as `v0.4.0` (it must match the
 version in `Cargo.toml`). GitHub Actions builds the archives for Linux,
-Windows and macOS (plus the optional CUDA editions) and attaches them to a
-new release.
+Windows and macOS (plus the optional CUDA editions), attaches them to a
+new release, and publishes `whispry-core` and `whispry` to crates.io using
+Trusted Publishing.
 
 ## Limitations
 

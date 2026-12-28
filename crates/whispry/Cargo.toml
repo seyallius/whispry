@@ -3,8 +3,11 @@ name = "whispry"
 description = "Local speech-to-text with a friendly terminal UI."
 version.workspace = true
 edition.workspace = true
-license-file.workspace = true
+license.workspace = true
 repository.workspace = true
+readme = "../../README.md"
+keywords = ["whisper", "speech-to-text", "transcription", "ctranslate2", "cli"]
+categories = ["command-line-utilities", "multimedia::audio"]
 
 [lints]
 workspace = true
@@ -18,7 +21,28 @@ clap = { version = "4.6.7", features = ["derive"] }
 ctrlc = "3.5.2"
 indicatif = "0.18.6"
 ratatui = "0.30.2"
-whispry-core = { path = "../whispry-core" }
+whispry-core = { version = "0.5.2", path = "../whispry-core" }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+# cargo-binstall: install the archives attached to GitHub releases.
+[package.metadata.binstall]
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ version }-linux-x86_64.tar.gz"
+bin-dir = "{ name }-{ version }-linux-x86_64/{ bin }{ binary-ext }"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ version }-windows-x86_64.zip"
+bin-dir = "{ name }-{ version }-windows-x86_64/{ bin }{ binary-ext }"
+pkg-fmt = "zip"
+
+[package.metadata.binstall.overrides.aarch64-apple-darwin]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ version }-macos-arm64.tar.gz"
+bin-dir = "{ name }-{ version }-macos-arm64/{ bin }{ binary-ext }"
+
+[package.metadata.binstall.overrides.x86_64-apple-darwin]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ version }-macos-x86_64.tar.gz"
+bin-dir = "{ name }-{ version }-macos-x86_64/{ bin }{ binary-ext }"

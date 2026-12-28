@@ -3,8 +3,11 @@ name = "whispry-core"
 description = "Transcription logic for Whispry. Never prints; reports progress through events."
 version.workspace = true
 edition.workspace = true
-license-file.workspace = true
+license.workspace = true
 repository.workspace = true
+readme = "../../README.md"
+keywords = ["whisper", "speech-to-text", "transcription", "ctranslate2"]
+categories = ["multimedia::audio"]
 
 [lints]
 workspace = true
