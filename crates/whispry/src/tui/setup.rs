@@ -378,6 +378,9 @@ impl SetupState {
 
     pub fn handle_key(&mut self, key: &KeyEvent, services: &dyn Services) -> SetupAction {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        if control && key.code == KeyCode::Enter {
+            return self.start(services);
+        }
         match key.code {
             KeyCode::Char('q' | 'c') if control => return SetupAction::Quit,
             KeyCode::Char('o') if control => return SetupAction::Browse,
@@ -873,7 +876,7 @@ impl SetupState {
             );
         }
 
-        let hints = " Tab move · ←/→ change · Ctrl+S start · Ctrl+Q quit";
+        let hints = " Tab move · ←/→ change · Ctrl+S / Ctrl+Enter start · Ctrl+Q quit";
         frame.render_widget(
             Paragraph::new(Span::styled(hints, theme::dim_style())),
             footer,

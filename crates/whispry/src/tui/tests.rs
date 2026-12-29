@@ -151,6 +151,10 @@ fn ctrl(app: &mut App, c: char) {
     app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
 }
 
+fn ctrl_enter(app: &mut App) {
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL));
+}
+
 fn type_text(app: &mut App, text: &str) {
     for c in text.chars() {
         press(app, KeyCode::Char(c));
@@ -223,6 +227,39 @@ fn starting_returns_the_defaults_for_a_valid_file() {
     assert_eq!(config.device, DeviceChoice::Auto);
     assert_eq!(config.compute_type, None);
     assert_eq!(config.chunk_minutes, 10.0);
+}
+
+#[test]
+fn ctrl_enter_starts_from_any_field_with_the_current_choices() {
+    let (mut app, _dir, audio) = app_with_file(FakeServices::new(0));
+    press(&mut app, KeyCode::Tab); // model
+    press(&mut app, KeyCode::Right); // medium
+    press(&mut app, KeyCode::Tab); // language
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right); // Persian
+    press(&mut app, KeyCode::BackTab); // back to model
+    ctrl_enter(&mut app);
+    assert_eq!(jobs_started(), 1);
+    let config = last_started();
+    assert_eq!(config.audio, audio);
+    assert_eq!(config.model, "medium");
+    assert_eq!(config.language.as_deref(), Some("fa"));
+}
+
+#[test]
+fn ctrl_enter_in_a_text_field_starts_instead_of_editing() {
+    let (mut app, _dir, audio) = app_with_file(FakeServices::new(0));
+    ctrl_enter(&mut app);
+    assert_eq!(jobs_started(), 1);
+    assert_eq!(last_started().audio, audio);
+}
+
+#[test]
+fn ctrl_enter_reports_problems_and_stays_on_setup() {
+    let mut app = App::new(Box::new(FakeServices::new(0)), None);
+    ctrl_enter(&mut app);
+    assert_eq!(jobs_started(), 0);
+    assert!(screen(&app, 100, 30).contains("Choose a file to transcribe"));
 }
 
 #[test]
